@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.9 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v3.0 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -96,7 +96,7 @@
   // Temporary UI state only: a real draw/CHARGE ended autoplay and awaits a manual turn.
   let autoStoppedByHit=false;
   let autoStopReason='';
-  let chartRAF=0,hallDate='session',hallList=false,hallPage=0,hallArchive=[],hallZoom=false,hallChartCoords=[];
+  let chartRAF=0,hallDate='session',hallList=false,hallTab='history',hallPage=0,hallArchive=[],hallZoom=false,hallChartCoords=[];
   const fmt = n => Math.round(n).toLocaleString('ko-KR');
   const randInt = (min,max) => Math.floor(Math.random()*(max-min+1))+min;
   const wait = time => new Promise(r=>setTimeout(r,time));
@@ -1102,7 +1102,7 @@
   function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
   function drawChart(){
-    cancelAnimationFrame(chartRAF);
+    cancelAnimationFrame(chartRAF);if(hallTab!=='slump')return;
     chartRAF=requestAnimationFrame(()=>{
       const canvas=$el.chart,area=canvas.getBoundingClientRect();if(area.width<1||area.height<1)return;
       const dpr=Math.min(window.devicePixelRatio||1,2),w=area.width,h=area.height;canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
@@ -1115,13 +1115,13 @@
       const ys=series.map(p=>p.y),low=Math.min(0,...ys),high=Math.max(0,...ys),raw=Math.max(1000,(high-low)/4);
       const pow=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].map(n=>n*pow).find(v=>v>=raw)||raw;
       let min=Math.floor(low/step)*step,max=Math.ceil(high/step)*step;if(min===max){min-=step;max+=step;}
-      $el.chartMin.textContent='MIN '+fmt(min);$el.chartMax.textContent='MAX '+fmt(max);
+      $el.chartMin.textContent='최저 눈금 '+fmt(min);$el.chartMax.textContent='최고 눈금 '+fmt(max);
       const px=54,py=13,pw=Math.max(10,w-px-9),ph=Math.max(10,h-py-26),range=Math.max(1,xmax-xmin);
       const coord=p=>({cx:px+pw*(p.x-xmin)/range,cy:py+ph*(1-(p.y-min)/(max-min))});
       ctx.font='10px sans-serif';ctx.lineWidth=.8;ctx.textAlign='right';
       for(let n=min;n<=max+step*.1;n+=step){const y=py+ph*(1-(n-min)/(max-min));ctx.strokeStyle=n===0?'#b83b39':'#464646';ctx.setLineDash(n===0?[]:[3,3]);ctx.beginPath();ctx.moveTo(px,y);ctx.lineTo(px+pw,y);ctx.stroke();ctx.fillStyle=n===0?'#ddd':'#00dba0';ctx.fillText(fmt(n),px-4,y+3);}
       ctx.setLineDash([]);ctx.strokeStyle='#777';ctx.strokeRect(px,py,pw,ph);
-      ctx.fillStyle='#aaa';for(let i=0;i<=4;i++){const x=xmin+range*i/4;ctx.textAlign=i===0?'left':i===4?'right':'center';ctx.fillText(hallDate==='session'?fmt(Math.round(x))+'G':new Date(x).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),px+pw*i/4,py+ph+16);}
+      ctx.fillStyle='#aaa';for(let i=0;i<=4;i++){const x=xmin+range*i/4;ctx.textAlign=i===0?'left':i===4?'right':'center';ctx.fillText(hallDate==='session'?fmt(Math.round(x))+'G':new Date(x).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}),px+pw*i/4,py+ph+16);}
       const parts=[];let part=[];for(const p of series){const last=part.at(-1);if(last&&hallDate!=='session'&&((last.session&&p.session&&last.session!==p.session)||p.spin<last.spin)){parts.push(part);part=[];}part.push(p);}if(part.length)parts.push(part);
       const grad=ctx.createLinearGradient(0,py,0,py+ph);grad.addColorStop(0,'#b0b0b0a8');grad.addColorStop(1,'#3b3b3b38');
       ctx.save();ctx.beginPath();ctx.rect(px,py,pw,ph);ctx.clip();
@@ -1426,36 +1426,51 @@
     panel.style.cssText='margin:8px 0;padding:8px;border:1px solid #686868;border-radius:5px;background:#050505;color:#eee;font-variant-numeric:tabular-nums';
     const stamp=document.createElement('div');stamp.id='v29Stamp';stamp.style.cssText='font-size:11px;text-align:center;margin:4px';
     const grid=document.createElement('div');grid.id='v27CounterGrid';grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:#666;border:1px solid #666';
-    const heading=document.createElement('div');heading.textContent='当り履歴';heading.className='v29-header';
+    const heading=document.createElement('div');heading.id='v30DataHeading';heading.textContent='당첨 이력';heading.className='v29-header';
     const tools=document.createElement('div');tools.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:8px 0';
     const date=document.createElement('select');date.id='v29Date';date.style.cssText='min-width:0;max-width:100%;background:#151515;color:#eee;padding:6px';tools.append(date);
     const make=(id,label,fn)=>{const b=document.createElement('button');b.type='button';b.id=id;b.className='v29-button';b.textContent=label;b.onclick=fn;return b;};
     const prev=make('v29Prev','‹',()=>{hallPage++;updateHallHistory();});const next=make('v29Next','›',()=>{hallPage=Math.max(0,hallPage-1);updateHallHistory();});tools.append(prev,next);
     const graph=document.createElement('div');graph.id='v29History';graph.style.cssText='min-height:150px;overflow-x:auto';
     const detail=document.createElement('div');detail.id='v29Detail';detail.style.cssText='min-height:18px;color:#bcbcbc;font-size:11px;padding:4px';
-    const buttons=document.createElement('div');buttons.style.cssText='display:flex;gap:3px';
-    buttons.append(make('v29Graph','グラフ表示',()=>{hallList=false;updateHallHistory();}),make('v29List','一覧表示',()=>{hallList=true;updateHallHistory();}));
-    panel.append(stamp,grid,heading,tools,graph,detail,buttons);row.insertAdjacentElement('afterend',panel);
+    const buttons=document.createElement('div');buttons.style.cssText='display:flex;gap:3px;margin:8px 0';
+    buttons.append(make('v29Graph','당첨 이력',()=>setHallTab('history')),make('v29List','목록',()=>setHallTab('list')),make('v30Slump','슬럼프 그래프',()=>setHallTab('slump')));
+    const historyPane=document.createElement('div');historyPane.id='v30HistoryPane';historyPane.append(graph,detail);
+    const chartPane=document.createElement('div');chartPane.id='v30ChartPane';chartPane.hidden=true;
+    panel.append(stamp,grid,heading,buttons,tools,historyPane,chartPane);row.insertAdjacentElement('afterend',panel);
     const style=document.createElement('style');style.textContent='.v29-header{margin-top:8px;background:linear-gradient(#999,#777 50%,#252525);border:1px solid #888;border-radius:4px;padding:5px;text-align:center;font-weight:bold;color:#f0f0f0;letter-spacing:.06em}.v29-button{flex:1;padding:7px;background:linear-gradient(#777,#292929);color:#eee;border:1px solid #777;border-radius:3px;cursor:pointer;font-size:12px}.v29-button:disabled{opacity:.4}.v29-button.active{background:#008a68;border-color:#16c9a2}.v29-col{padding:0;background:transparent;border:0;color:#eee;min-width:0;font-variant-numeric:tabular-nums;cursor:pointer}.v29-col:focus-visible{outline:2px solid #ffe18c}';document.head.append(style);
     date.onchange=()=>{hallDate=date.value;hallPage=0;hallZoom=false;$('v29ChartZoom').textContent='확대';updateHallHistory();drawChart();if(hallDate!=='session')loadHallArchive();};
-    installSlumpControls();refreshHallDates();updateCounter();
+    installSlumpControls();refreshHallDates();setHallTab('history');updateCounter();
+  }
+  function setHallTab(tab){
+    if(!['history','list','slump'].includes(tab))return;
+    hallTab=tab;hallList=tab==='list';
+    const slump=tab==='slump',history=$('v30HistoryPane'),chart=$('v30ChartPane');
+    history.hidden=slump;history.style.display=slump?'none':'';
+    chart.hidden=!slump;chart.style.display=slump?'block':'none';
+    $('v30DataHeading').textContent=slump?'슬럼프 그래프':hallList?'당첨 기록 목록':'당첨 이력';
+    for(const [id,value] of [['v29Graph','history'],['v29List','list'],['v30Slump','slump']]){
+      const b=$(id),active=tab===value;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));
+    }
+    for(const id of ['v29Prev','v29Next']){$(id).hidden=slump;$(id).style.display=slump?'none':'';}
+    if(slump)drawChart();else updateHallHistory();
   }
   function updateCounter(){
     const grid=$('v27CounterGrid');if(!grid)return;
-    $('v29Stamp').textContent='更新日時：'+new Date().toLocaleString('ja-JP',{hour12:false});
+    $('v29Stamp').textContent='최종 갱신 시간: '+new Date().toLocaleString('ko-KR',{hour12:false});
     const initial=Object.values(s.detail).filter(d=>d&&typeof d==='object').reduce((n,d)=>n+(d.symbol||0)+(d.charge||0),0);
-    const cells=[['大当り',String(s.totalHits),'#ff4714'],['大当り確率',s.totalHits?'1/'+(s.totalSpins/s.totalHits).toFixed(1):'—','#ff4714'],['スタート',String(s.currentDry),'#4af7a0'],['総回転数',String(s.totalSpins),'#4af7a0'],['初当り (v2.6~)',String(initial),'#dedede'],['最大連チャン',String(s.bestChain),'#dedede']];
+    const cells=[['총 당첨 횟수',String(s.totalHits),'#ff4714'],['당첨 확률',s.totalHits?'1/'+(s.totalSpins/s.totalHits).toFixed(1):'—','#ff4714'],['현재 회전수',String(s.currentDry),'#4af7a0'],['총회전수',String(s.totalSpins),'#4af7a0'],['초당 횟수 (v2.6~)',String(initial),'#dedede'],['최대 연속 당첨',String(s.bestChain),'#dedede']];
     grid.replaceChildren();
     for(const [label,val,color] of cells){const c=document.createElement('div');c.style.cssText='padding:7px;background:#050505;min-width:0';const name=document.createElement('small');name.textContent=label;name.style.cssText='font-size:11px;display:block;color:#eee';c.append(name,digitalNumber(val,color));grid.append(c);}
     refreshHallDates();updateHallHistory();
   }
   function updateHallHistory(){
-    const root=$('v29History');if(!root)return;
+    const root=$('v29History');if(!root||hallTab==='slump')return;
     const groups=groupHallHits(hallDate==='session'?s.hallHits:archivedHallRows());
     if(hallDate==='session')groups.push({kind:'current',g:s.currentDry,chain:s.mode==='normal'?0:s.currentChain,balls:s.mode==='normal'?0:s.chainBalls,spin:s.totalSpins,time:Date.now()});
     const size=10,pages=Math.max(1,Math.ceil(groups.length/size));hallPage=Math.min(hallPage,pages-1);
     const end=Math.max(0,groups.length-hallPage*size),shown=groups.slice(Math.max(0,end-size),end);
-    $('v29Prev').disabled=hallPage>=pages-1;$('v29Next').disabled=hallPage===0;$('v29Graph').classList.toggle('active',!hallList);$('v29List').classList.toggle('active',hallList);
+    $('v29Prev').disabled=hallPage>=pages-1;$('v29Next').disabled=hallPage===0;$('v29Graph').classList.toggle('active',hallTab==='history');$('v29List').classList.toggle('active',hallTab==='list');
     const note=$('v29Detail');note.textContent=shown.length?'100G / 1칸 · 1000G 이상은 상단 초과 표시 · 과거 녹색 / 현재 금색':'저장된 당첨 이력이 없습니다.';
     root.replaceChildren();if(!shown.length)return;
     if(hallList){
@@ -1464,23 +1479,27 @@
       for(const h of shown){const tr=document.createElement('tr');tr.style.borderTop='1px solid #333';for(const v of [h.kind==='current'?'현재':h.kind==='charge'?'CHARGE':h.kind==='unknown'?'이전 일부':'도안'+(h.test?' TEST':''),h.g==null?'—':fmt(h.g),fmt(h.chain),fmt(h.balls)+'발']){const td=document.createElement('td');td.style.padding='7px 2px';td.textContent=v;tr.append(td);}table.append(tr);}root.append(table);return;
     }
     const plot=document.createElement('div');plot.style.cssText='display:grid;grid-template-columns:22px repeat(10,minmax(23px,1fr));gap:3px;min-width:282px;align-items:end';
-    const axis=document.createElement('div');axis.style.cssText='display:grid;grid-template-rows:repeat(10,12px) 20px 17px;gap:3px;text-align:right;font-size:9px;color:#aaa';for(let n=10;n>=1;n--){const v=document.createElement('span');v.textContent=n;axis.append(v);}for(const t of ['連続','G数']){const v=document.createElement('span');v.textContent=t;axis.append(v);}plot.append(axis);
+    const axis=document.createElement('div');axis.style.cssText='display:grid;grid-template-rows:repeat(10,12px) 20px 17px;gap:3px;text-align:right;font-size:9px;color:#aaa';for(let n=10;n>=1;n--){const v=document.createElement('span');v.textContent=n;axis.append(v);}for(const t of ['연속','G수']){const v=document.createElement('span');v.textContent=t;axis.append(v);}plot.append(axis);
     for(let i=0;i<10;i++){
       const h=shown[i],col=document.createElement('button');col.type='button';col.className='v29-col';col.style.cssText='display:grid;grid-template-rows:repeat(10,12px) 20px 17px;gap:3px;text-align:center;position:relative';
       const n=hallBlocks(h?.g);for(let j=10;j>=1;j--){const b=document.createElement('span');b.style.cssText='display:block;border-radius:0;background:'+(h&&j<=n?(h.kind==='current'?'#e4b34a':h.kind==='charge'?'#6abafc':'#00e9a1'):'#292929');if(j===10&&n>10){b.textContent='+'+(n-10);b.style.cssText+=';font-size:8px;line-height:12px;color:#080808;font-weight:bold';}col.append(b);}
-      const count=document.createElement('b');count.style.cssText='font-size:12px;align-self:center;color:'+(h?.kind==='current'?'#e4b34a':'#eee');count.textContent=h?h.kind==='current'?'現在':String(h.chain):'';
+      const count=document.createElement('b');count.style.cssText='font-size:12px;align-self:center;color:'+(h?.kind==='current'?'#e4b34a':'#eee');count.textContent=h?h.kind==='current'?'현재':String(h.chain):'';
       const g=document.createElement('small');g.style.cssText='font-size:10px;align-self:center;white-space:nowrap;color:'+(h?.kind==='current'?'#e4b34a':h?.kind==='charge'?'#6abafc':'#ddd');g.textContent=h?(h.g==null?'—':fmt(h.g)):'';
       col.append(count,g);col.disabled=!h;if(h){col.title=(h.kind==='current'?'현재':h.kind==='charge'?'CHARGE':'당첨')+' '+(h.g==null?'G 미확인':fmt(h.g)+'G')+' · 연속 '+h.chain;col.onclick=()=>{note.textContent=col.title+' · '+fmt(h.balls)+'발'+(h.test?' · TEST':'');};}plot.append(col);
     }root.append(plot);
   }
   function installSlumpControls(){
-    const canvas=$el.chart;canvas.style.background='#050505';canvas.style.minHeight='220px';canvas.style.touchAction='pan-y';
+    const canvas=$el.chart,chartPane=$('v30ChartPane'),shell=canvas.closest('.chart-shell');
+    const oldHeading=shell?.previousElementSibling;
+    if(oldHeading?.classList.contains('section-heading')&&oldHeading.textContent.includes('수지 추이'))oldHeading.remove();
+    if(shell){shell.style.cssText='height:clamp(235px,68vw,340px);margin:0;position:relative;';chartPane.append(shell);}else chartPane.append(canvas);
+    canvas.style.background='#050505';canvas.style.minHeight='0';canvas.style.touchAction='pan-y';
     const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:6px;margin:7px 0';
-    const title=document.createElement('strong');title.textContent='スランプグラフ';title.style.color='#ddd';
+    const title=document.createElement('strong');title.textContent='차구슬 변동';title.style.color='#ddd';
     const zoom=document.createElement('button');zoom.id='v29ChartZoom';zoom.type='button';zoom.className='v29-button';zoom.style.flex='0 0 auto';zoom.textContent='확대';zoom.onclick=()=>{hallZoom=!hallZoom;zoom.textContent=hallZoom?'전체':'확대';drawChart();};
-    bar.append(title,zoom);canvas.insertAdjacentElement('beforebegin',bar);
-    const info=document.createElement('div');info.id='v29ChartInfo';info.style.cssText='font-size:11px;color:#b5b5b5;min-height:18px;padding:4px 0';canvas.insertAdjacentElement('afterend',info);
-    canvas.addEventListener('pointerdown',e=>{const a=canvas.getBoundingClientRect(),x=e.clientX-a.left,y=e.clientY-a.top;if(!hallChartCoords.length)return;const p=hallChartCoords.reduce((best,q)=>Math.hypot(q.cx-x,q.cy-y)<Math.hypot(best.cx-x,best.cy-y)?q:best);info.textContent=(hallDate==='session'?fmt(p.spin)+'G':new Date(p.time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}))+' · 차구슬 '+(p.y>0?'+':'')+fmt(p.y)+'발';});
+    bar.append(title,zoom);chartPane.prepend(bar);
+    const info=document.createElement('div');info.id='v29ChartInfo';info.style.cssText='font-size:11px;color:#b5b5b5;min-height:18px;padding:4px 0';chartPane.append(info);
+    canvas.addEventListener('pointerdown',e=>{const a=canvas.getBoundingClientRect(),x=e.clientX-a.left,y=e.clientY-a.top;if(!hallChartCoords.length)return;const p=hallChartCoords.reduce((best,q)=>Math.hypot(q.cx-x,q.cy-y)<Math.hypot(best.cx-x,best.cy-y)?q:best);info.textContent=(hallDate==='session'?fmt(p.spin)+'G':new Date(p.time).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}))+' · 차구슬 '+(p.y>0?'+':'')+fmt(p.y)+'발';});
   }
   async function showRoundDisplay(amount){
     if(recovering||s.speed==='fast')return;
@@ -1688,7 +1707,7 @@
     if(s.busy||s.pendingTurn){toast('연출 및 복구 종료 후 초기화할 수 있습니다.');return;}
     if(!confirm('현재 회전 기록·출구슬·수지 그래프를 초기화할까요? 장기 보관 이력은 유지됩니다.'))return;
     const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats(),autoHold:false,archiveQueue:s.archiveQueue};
-    Object.assign(s,fresh(),settings);s.hallHits=[];s.hallSession='session-'+Date.now()+'-'+Math.random().toString(36).slice(2);hallDate='session';hallPage=0;hallZoom=false;clearTimeout(autoTimer);autoTimer=null;
+    Object.assign(s,fresh(),settings);s.hallHits=[];s.hallSession='session-'+Date.now()+'-'+Math.random().toString(36).slice(2);hallDate='session';hallPage=0;hallZoom=false;$('v29ChartZoom').textContent='확대';setHallTab('history');clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
     setInfo('중앙 버튼 또는 SPACE로 시작','READY TO SPIN');
@@ -1763,10 +1782,10 @@
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
   // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
-  document.title=document.title.replace(/v2\.[2345678]\b/g,'v2.9');
+  document.title=document.title.replace(/v2\.[23456789]\b/g,'v3.0');
   const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
-    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[2345678]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[2345678]\b/g,'v2.9');
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[23456789]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[23456789]\b/g,'v3.0');
   }
   installVibrationControls();
   installV26();

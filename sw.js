@@ -1,4 +1,4 @@
-const CACHE='garo12-shell-v29-1';
+const CACHE='garo12-shell-v30-1';
 const scope=self.registration.scope;
 const core=['./','./index.html','./app.js','./styles.css','./manifest.webmanifest','./pwa-icon.svg','./pwa-icon-192.png','./pwa-icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(core.map(p=>new URL(p,scope).href));})()));
