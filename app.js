@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.2 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.3 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -171,10 +171,10 @@
     youtubeMuteButton.textContent='🔊 소리 켜기';
     videoProg.style.width='0%';videoPush.hidden=true;
     return new Promise(resolve=>{
-      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false;
+      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false,lastTime=-1,lastProgress=Date.now();
       const cleanup=success=>{
         if(done)return;done=true;
-        clearTimeout(timeout);clearTimeout(startTimeout);clearInterval(pushMonitor);
+        clearInterval(timeout);clearTimeout(startTimeout);clearInterval(pushMonitor);
         if(videoPushTimer){clearTimeout(videoPushTimer);videoPushTimer=null;}
         videoPushRelease=null;
         if(videoPlayerEnd===cleanup)videoPlayerEnd=null;
@@ -211,7 +211,16 @@
                   videoStatus.textContent='실기영상 · '+meta.title+' · 🔇 (소리 켜기 가능)';
                   clearTimeout(startTimeout);
                   startTimeout=setTimeout(()=>cleanup(false),9000);
-                  timeout=setTimeout(()=>cleanup(false),Math.max(14000,Math.min(65000,((meta.end-meta.start)/Math.min(2,mediaSpeed())+12)*1000)));
+                  timeout=setInterval(()=>{
+                    if(done)return;
+                    try{
+                      const t=player.getCurrentTime();
+                      if(t>=meta.end-.15){cleanup(true);return;}
+                      videoProg.style.width=Math.max(0,Math.min(100,100*(t-meta.start)/Math.max(1,meta.end-meta.start)))+'%';
+                      if(Math.abs(t-lastTime)>.05||videoPushPending){lastTime=t;lastProgress=Date.now();}
+                      if(Date.now()-lastProgress>15000)cleanup(false);
+                    }catch(e){cleanup(false);}
+                  },250);
                 }catch(e){cleanup(false);}
               },
               onStateChange:e=>{
@@ -337,11 +346,11 @@
     videoElement.src=src;
     videoElement.load();
     return new Promise(resolve=>{
-      let finished=false,timeout=null,raf=0,pushStarted=false;
+      let finished=false,timeout=null,raf=0,pushStarted=false,lastTime=-1,lastProgress=Date.now();
       const cleanup=result=>{
         if(finished)return;
         finished=true;
-        clearTimeout(timeout);cancelAnimationFrame(raf);
+        clearInterval(timeout);cancelAnimationFrame(raf);
         endPushGate();
         videoElement.onended=null;videoElement.onerror=null;
         videoElement.onloadedmetadata=null;
@@ -376,11 +385,14 @@
       videoElement.onerror=()=>cleanup(false);
       videoElement.onloadedmetadata=()=>{
         videoElement.playbackRate=mediaSpeed();
-        // Limit unexpectedly long clips to 30 seconds, and always clean up if stalled.
-        const maxWait=Math.max(5500,Math.min(35000,((videoElement.duration||12)/mediaSpeed()+5)*1000));
-        clearTimeout(timeout);timeout=setTimeout(()=>cleanup(false),maxWait);
+        lastProgress=Date.now();
       };
-      timeout=setTimeout(()=>cleanup(false),45000);
+      timeout=setInterval(()=>{
+        if(finished)return;
+        const t=videoElement.currentTime;
+        if(Math.abs(t-lastTime)>.05||videoPushPending){lastTime=t;lastProgress=Date.now();}
+        if(Date.now()-lastProgress>15000)cleanup(false);
+      },250);
       raf=requestAnimationFrame(tick);
       const attempt=videoElement.play();
       if(attempt?.catch)attempt.catch(async()=>{
@@ -501,7 +513,7 @@
     }
     if(!s.busy){syncIdleEventArt();}
   });
-  videoSkip.addEventListener('click',stopSceneVideo);
+  videoSkip.addEventListener('click',()=>{if(videoPlayerEnd)videoPlayerEnd(true);else stopSceneVideo();});
   videoPush.addEventListener('click',consumeScenePush);
   initVideoDB();
   // P-WORLD confirms the event CATEGORIES, not the full joint frequency table.
@@ -531,36 +543,36 @@
     // Outcome-independent spin can have a weak or losing SP reach; no 'guaranteed' scene on a miss.
     // GARO CHARGE is a separate 2R path and never plays the 10R symbol-reach sequence.
     if(outcome==='charge')return {outcome, className:'charge', scenes:[
-      {key:'charge',phase:'2R SPECIAL NOTICE', ms:950}
+      {key:'charge',phase:'2R SPECIAL NOTICE', ms:3000}
     ], finish:'charge'};
     if(outcome==='miss'){
       const r=Math.random();
       if(r<.74)return {outcome,className:'quiet',scenes:[],finish:'miss'};
       if(r<.94){
         return {outcome,className:'weak-miss',scenes:[
-          {key:'preview_hold',phase:'先読み予告',ms:370},
-          {key:pickWeighted(MISS_WEAK_REACH),phase:'SP REACH',ms:550}
+          {key:'preview_hold',phase:'先読み予告',ms:2500},
+          {key:pickWeighted(MISS_WEAK_REACH),phase:'SP REACH',ms:8000}
         ],finish:'miss'};
       }
       return {outcome,className:'strong-miss',scenes:[
-        {key:pickWeighted(['preview_knight','reach_story','reach_flash']),phase:'強予告',ms:440},
-        {key:pickWeighted(MISS_STRONG_REACH),phase:'SP REACH',ms:700}
+        {key:pickWeighted(['preview_knight','reach_story','reach_flash']),phase:'強予告',ms:3500},
+        {key:pickWeighted(MISS_STRONG_REACH),phase:'SP REACH',ms:15000}
       ],finish:'miss'};
     }
     if(outcome==='symbol'){
       // 0.8% of symbol hits show the assured-hit 全回転. Never select it for miss/charge.
       if(Math.random()<.008)return {outcome,className:'guaranteed-hit',scenes:[
-        {key:'preview_knight',phase:'先読み予告',ms:340},
-        {key:'reach_full',phase:'大当り濃厚 · 全回転',ms:1200}
+        {key:'preview_knight',phase:'先読み予告',ms:3000},
+        {key:'reach_full',phase:'大当り濃厚 · 全回転',ms:18000}
       ],finish:'symbol'};
       const preview=pickWeighted(['preview_hold','preview_knight','reach_story','reach_flash']);
       const reach=pickWeighted(SYMBOL_REACH);
-      const scenes=[{key:preview,phase:'先読み・予告',ms:390}];
+      const scenes=[{key:preview,phase:'先読み・予告',ms:3000}];
       if(reach==='reach_2d' || reach==='reach_drive'){
         // A lower reach may develop into a higher reach before the resolved hit.
-        scenes.push({key:reach,phase:'リーチ発展',ms:420});
-        scenes.push({key:pickWeighted(['reach_garosp','reach_sword']),phase:'SP 発展',ms:660});
-      } else scenes.push({key:reach,phase:'SP REACH',ms:850});
+        scenes.push({key:reach,phase:'リーチ発展',ms:6000});
+        scenes.push({key:pickWeighted(['reach_garosp','reach_sword']),phase:'SP 発展',ms:12000});
+      } else scenes.push({key:reach,phase:'SP REACH',ms:12000});
       return {outcome,className:'symbol-hit',scenes,finish:'symbol'};
     }
     throw new Error('Unknown draw outcome: '+outcome);
@@ -946,7 +958,7 @@
     try{
       if(!script.scenes.length){
         // Normal variation: most losing spins have no large hit-like theatrical scene.
-        await wait(tempo(890));
+        await wait(tempo(1500));
       }else{
         $el.screenFocus.style.opacity='0';
         for(const step of script.scenes){
@@ -959,7 +971,7 @@
       if(script.outcome==='miss' && script.scenes.length){
         // Retain losing reach picture while revealing failure; never reveal 777.
         markPresentation('ハズレ · 리치 실패',labelScene(script.scenes.at(-1).key)+' · 미당첨');
-        await wait(tempo(260));
+        await wait(tempo(1800));
       }
     }finally{
       clearInterval(interval);interval=null;$el.reels.classList.remove('spinning');
@@ -983,7 +995,7 @@
     burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate([35,45,75]);
     render();
     const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
-    if(!played)await wait(tempo(amount===7500?1450:1050));
+    if(!played)await wait(tempo(amount===7500?6500:amount===300?4000:6000));
     $el.display.classList.remove('is-win','is-ready');
   }
   async function showConfrontation(isFirst=true,result=null){
@@ -993,7 +1005,7 @@
     $el.battleSub.textContent='勝利の扉が開くか';$el.banner.textContent='運命を賭けた戦い';
     showEventArt(isFirst?'first_battle':battleModeScene());
     if(isFirst){playSoundEffect('cfog_red');}else audio('battle');
-    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:result}))await wait(tempo(1100));
+    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:result}))await wait(tempo(isFirst?10000:15000));
   }
   async function showBattleResult(success,message,effect=null,artKey=null){
     const ltEnd=artKey==='lt_end';
@@ -1005,7 +1017,7 @@
     $el.banner.textContent=ltEnd?'LT 1,500 BONUS · 終了':success?'GOLDEN VICTORY':'CHALLENGE FAILED';
     if(artKey)showEventArt(artKey);
     if(success){flash();burst(70);if(effect)playSoundEffect(effect);else audio('win')}else audio('loss');
-    if(!artKey || !await playSceneVideo(artKey))await wait(tempo(success?1150:900));
+    if(!artKey || !await playSceneVideo(artKey))await wait(tempo(success?4000:3000));
   }
   const normalRoll = (force=false) => {
     if(force)return 'symbol';
@@ -1083,7 +1095,7 @@
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
     const roll=force?0:Math.random(),test=force||s.labChain;
     showEventArt(ltModeScene());
-    audio('battle');if(!await playSceneVideo(ltModeScene()))await wait(tempo(1050));
+    audio('battle');if(!await playSceneVideo(ltModeScene()))await wait(tempo(12000));
     if(roll<.25){
       addPayout(7500,5);record('lt','마계 CHANCE · 7,500발 연속',7500,test);
       await showBattleResult(true,'7,500발 · LT 계속',null,'lt_7500');
