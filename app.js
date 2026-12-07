@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.5 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.6 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -136,10 +136,12 @@
     reach_garosp:[{id:'Udwb4NLR7LM',start:82,end:148,title:'牙狼SP 心滅ガイ · ニコナナ',hitOnly:true}],
     reach_amamiya:[{id:'Udwb4NLR7LM',start:148,end:232,title:'雨宮SP 鵺 · ニコナナ',hitOnly:true}]
   });
+  const RESULT_VIDEO_KEYS=new Set([...REACH_KEYS,'first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end']);
+  const resultKinds=key=>REACH_KEYS.has(key)?(key==='reach_full'?['symbol']:['symbol','miss','intro']):['win','loss','intro'];
   const REACH_CLIP_KEY='garo12-reach-clips-v25';
   const reachClips={};
   function parseReachClip(line){
-    const [raw,a,b,...rest]=line.trim().split(/\s+/);
+    const [raw,a,b,c,...rest]=line.trim().split(/\s+/);
     let id=raw;
     if(!/^[A-Za-z0-9_-]{11}$/.test(id)){
       try{const u=new URL(raw);if(u.protocol!=='https:')return null;
@@ -150,13 +152,15 @@
     }
     const start=Number(a),end=Number(b);
     if(rest.length||!a||!b||!(/^[A-Za-z0-9_-]{11}$/.test(id))||!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start||end-start>180||end>86400)return null;
-    return {id,start,end,title:'사용자 등록 SP 리치'};
+    const cue=c===undefined?null:Number(c);
+    if(c!==undefined&&(!Number.isFinite(cue)||cue<start||cue>=end))return null;
+    return {id,start,end,cue,title:'사용자 등록 연출'};
   }
   try{const saved=JSON.parse(localStorage.getItem(REACH_CLIP_KEY)||'{}');
-    for(const key of REACH_KEYS)for(const outcome of ['symbol','miss','intro']){
+    for(const key of RESULT_VIDEO_KEYS)for(const outcome of resultKinds(key)){
       const slot=key+':'+outcome;
       if(key==='reach_full'&&outcome!=='symbol')continue;
-      if(Array.isArray(saved[slot]))reachClips[slot]=saved[slot].slice(0,12).map(v=>parseReachClip(v.id+' '+v.start+' '+v.end)).filter(Boolean);
+      if(Array.isArray(saved[slot]))reachClips[slot]=saved[slot].slice(0,12).map(v=>parseReachClip(v.id+' '+v.start+' '+v.end+(v.cue==null?'':' '+v.cue))).filter(Boolean);
     }
   }catch(e){}
   const youtubeHost=$('sceneYouTubeHost');
@@ -178,9 +182,14 @@
       if(kind==='symbol'||kind==='miss')pool.push(...(reachClips[key+':intro']||[]));
       return pool.length?pool[Math.floor(Math.random()*pool.length)]:null;
     }
+    if(RESULT_VIDEO_KEYS.has(key)){
+      const kind=outcome||'preview';
+      const pool=[...(reachClips[key+':'+kind]||[])];
+      if(v&&((kind==='win'&&['first_battle','extreme_mode','battle_success','lt_7500'].includes(key))||kind==='preview'))pool.push(v);
+      return pool.length?pool[Math.floor(Math.random()*pool.length)]:null;
+    }
     if(!v)return null;
     if(v.hitOnly && outcome==='miss')return null;
-    if((key==='first_battle'||key==='extreme_mode')&&outcome==='loss')return null;
     return v;
   }
   function ensureYouTubeAPI(){
@@ -261,7 +270,7 @@
                     try{
                       const t=player.getCurrentTime();
                       if(t>=meta.end-.15){cleanup(true);return;}
-                      if(!preview&&!reachCueFired&&REACH_KEYS.has(key)&&t>=meta.start+(meta.end-meta.start)*.65){reachCueFired=true;vibrate(HAPTICS.strong);}
+                      if(!preview&&!reachCueFired&&meta.cue!=null&&t>=meta.cue){reachCueFired=true;vibrate(HAPTICS.strong);}
                       videoProg.style.width=Math.max(0,Math.min(100,100*(t-meta.start)/Math.max(1,meta.end-meta.start)))+'%';
                       if(Math.abs(t-lastTime)>.05||videoPushPending){lastTime=t;lastProgress=Date.now();}
                       if(Date.now()-lastProgress>15000)cleanup(false);
@@ -344,6 +353,7 @@
     if(localVideoUrls[key])return '연결된 영상 URL';
     if(window.GARO_VIDEO_MAP?.[key])return 'GitHub 연출 영상';
     if(REACH_KEYS.has(key)){const hit=(reachClips[key+':symbol']||[]).length+(PUBLIC_YOUTUBE_SCENES[key]?1:0)+(REACH_ALTERNATES[key]||[]).length,miss=(reachClips[key+':miss']||[]).length,intro=(reachClips[key+':intro']||[]).length;if(hit||miss||intro)return '유튜브 · 당첨 '+hit+' / 실패 '+miss+' / 공통 '+intro;}
+    if(RESULT_VIDEO_KEYS.has(key)&&resultKinds(key).some(k=>(reachClips[key+':'+k]||[]).length))return '결과별 유튜브 등록 영상';
     if(officialScene(key))return '유튜브 실기영상 (외부 재생)';
     if(videoInlineDemo[key])return '내장 데모 영상';
     return '영상 없음 · 기존 이미지 컷신';
@@ -376,15 +386,16 @@
     if(!s.videoEnabled||s.speed==='fast')return false;
     // Untagged external SP clips may show a contradictory result. They remain
     // available in preview, but live SP playback uses outcome-tagged clips.
-    const liveReach=REACH_KEYS.has(key)&&!preview;
+    const liveReach=RESULT_VIDEO_KEYS.has(key)&&!preview;
     const canUseOfficial=liveReach||(!importedVideoUrls[key]&&!localVideoUrls[key]&&!window.GARO_VIDEO_MAP?.[key]);
     const official=canUseOfficial?officialScene(key,outcome):null;
-    const src=official?'':liveReach?(videoInlineDemo[key]||''):sceneVideoSource(key);
+    const src=official?'':liveReach?'':sceneVideoSource(key);
     if(!official&&!src)return false;
     // A win may show the same result card twice (judgement -> payout), but the
     // same clip should play only once within one draw. Next draws start fresh.
-    if(!preview && turnClipsSeen.has(key))return false;
-    if(!preview)turnClipsSeen.add(key);
+    const clipKey=key+':'+(outcome||'default');
+    if(!preview && turnClipsSeen.has(clipKey))return false;
+    if(!preview)turnClipsSeen.add(clipKey);
     if(official)return playOfficialYouTube(key,official,{push,preview});
     stopSceneVideo();
     videoNowKey=key;videoSceneIsPreview=preview;
@@ -430,7 +441,7 @@
         if(finished)return;
         const d=Number(videoElement.duration)||0;
         videoProg.style.width=d?Math.min(100,100*videoElement.currentTime/d).toFixed(1)+'%':'0%';
-        if(!preview&&!reachCueFired&&REACH_KEYS.has(key)&&d>0&&videoElement.currentTime>=d*.65){reachCueFired=true;vibrate(HAPTICS.strong);}
+        // No arbitrary percentage-based vibration for untagged video.
         gatePush();
         raf=requestAnimationFrame(tick);
       };
@@ -459,24 +470,24 @@
   function installReachClipControls(){
     const dialog=$('videoDialog');if(!dialog||$('reachClipPanel'))return;
     const panel=document.createElement('section');panel.id='reachClipPanel';panel.style.cssText='margin:12px 0;padding:12px;border:1px solid #bca46b66;border-radius:10px;display:grid;gap:8px;';
-    const heading=document.createElement('b');heading.textContent='SP 리치 영상 · 결과별 등록 (v2.5)';panel.append(heading);
-    const note=document.createElement('small');note.textContent='한 줄에 YouTube URL 또는 ID, 시작 초, 종료 초를 공백으로 입력 (최대 12개). 실제 결과와 일치하는 영상만 등록하세요. 공통은 당락이 나오기 전 구간만.';panel.append(note);
+    const heading=document.createElement('b');heading.textContent='SP · RUSH 영상 결과별 등록 (v2.6)';panel.append(heading);
+    const note=document.createElement('small');note.textContent='한 줄에 YouTube URL/ID 시작초 종료초 [진동시점 초] 입력 (최대 12개). 실제 결과와 일치하는 영상만 등록. 공통은 당락 전 구간만.';panel.append(note);
     const type=document.createElement('select');type.id='reachClipOutcome';
-    for(const [v,t] of [['symbol','당첨 전용'],['miss','미당첨 전용'],['intro','공통 · 당락 전']]){const op=document.createElement('option');op.value=v;op.textContent=t;type.append(op);}panel.append(type);
+    for(const [v,t] of [['symbol','당첨 전용'],['miss','미당첨 전용'],['win','승리·지속 전용'],['loss','패배·종료 전용'],['intro','공통 · 당락 전']]){const op=document.createElement('option');op.value=v;op.textContent=t;type.append(op);}panel.append(type);
     const input=document.createElement('textarea');input.id='reachClipInput';input.rows=3;input.placeholder='YouTube URL 12 35';input.style.cssText='width:100%;box-sizing:border-box;';panel.append(input);
     const status=document.createElement('small');status.id='reachClipStatus';panel.append(status);
     function load(){
       const key=$('videoSceneSelect').value;
-      panel.hidden=!REACH_KEYS.has(key);panel.style.display=panel.hidden?'none':'grid';
-      for(const op of type.options)op.disabled=key==='reach_full'&&op.value!=='symbol';
-      if(key==='reach_full')type.value='symbol';
-      input.value=(reachClips[key+':'+type.value]||[]).map(v=>v.id+' '+v.start+' '+v.end).join('\n');
+      panel.hidden=!RESULT_VIDEO_KEYS.has(key);panel.style.display=panel.hidden?'none':'grid';
+      const allowed=resultKinds(key);for(const op of type.options){op.disabled=!allowed.includes(op.value);op.hidden=op.disabled;}
+      if(!allowed.includes(type.value))type.value=allowed[0];
+      input.value=(reachClips[key+':'+type.value]||[]).map(v=>v.id+' '+v.start+' '+v.end+(v.cue==null?'':' '+v.cue)).join('\n');
       status.textContent='등록 영상 '+(reachClips[key+':'+type.value]||[]).length+'개 · 기본 제공 영상은 별도 유지';
     }
     type.addEventListener('change',load);$('videoSceneSelect').addEventListener('change',load);
     const save=document.createElement('button');save.type='button';save.textContent='SP 영상 목록 저장';save.addEventListener('click',()=>{
       const key=$('videoSceneSelect').value,kind=type.value;
-      if(!REACH_KEYS.has(key)||(key==='reach_full'&&kind!=='symbol'))return;
+      if(!RESULT_VIDEO_KEYS.has(key)||!resultKinds(key).includes(kind))return;
       const lines=input.value.split(/\n/).map(v=>v.trim()).filter(Boolean),clips=lines.map(parseReachClip);
       if(lines.length>12||clips.some(v=>!v)){status.textContent='입력 오류 · URL/ID 시작 초 종료 초 · 최대 12개, 구간 최대 180초';return;}
       reachClips[key+':'+kind]=clips;
@@ -1108,7 +1119,7 @@
     showEventArt(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
     burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate(amount===7500?HAPTICS.extreme:amount===300?HAPTICS.charge:HAPTICS.win);
     render();
-    const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
+    const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'),{outcome:artKey==='lt_end'?'loss':'win'});
     if(!played)await wait(tempo(amount===7500?6500:amount===300?4000:6000));
     $el.display.classList.remove('is-win','is-ready');
   }
@@ -1119,7 +1130,7 @@
     $el.battleSub.textContent='勝利の扉が開くか';$el.banner.textContent='運命を賭けた戦い';
     showEventArt(isFirst?'first_battle':battleModeScene());
     if(isFirst){playSoundEffect('cfog_red');}else audio('battle');
-    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:result}))await wait(tempo(isFirst?10000:15000));
+    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:'intro'}))await wait(tempo(isFirst?10000:15000));
   }
   async function showBattleResult(success,message,effect=null,artKey=null){
     const ltEnd=artKey==='lt_end';
@@ -1131,7 +1142,7 @@
     $el.banner.textContent=ltEnd?'LT 1,500 BONUS · 終了':success?'GOLDEN VICTORY':'CHALLENGE FAILED';
     if(artKey)showEventArt(artKey);
     if(success){flash();burst(70);if(effect)playSoundEffect(effect);else audio('win');if(firstStage)vibrate(HAPTICS.first);else if(artKey==='battle_success'||artKey==='lt_7500')vibrate(HAPTICS.extreme);else vibrate(HAPTICS.win);}else audio('loss');
-    if(!artKey || !await playSceneVideo(artKey))await wait(tempo(success?4000:3000));
+    if(!artKey || !await playSceneVideo(artKey,{outcome:success?'win':'loss'}))await wait(tempo(success?4000:3000));
   }
   const normalRoll = (force=false) => {
     if(force)return 'symbol';
@@ -1209,7 +1220,7 @@
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
     const roll=force?0:Math.random(),test=force||s.labChain;
     showEventArt(ltModeScene());
-    audio('battle');if(!await playSceneVideo(ltModeScene()))await wait(tempo(12000));
+    audio('battle');if(!await playSceneVideo(ltModeScene(),{outcome:'intro'}))await wait(tempo(12000));
     if(roll<.25){
       addPayout(7500,5);record('lt','마계 CHANCE · 7,500발 연속',7500,test);
       await showBattleResult(true,'7,500발 · LT 계속',null,'lt_7500');
@@ -1393,10 +1404,10 @@
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
   // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
-  document.title=document.title.replace(/v2\.[234]\b/g,'v2.5');
+  document.title=document.title.replace(/v2\.[2345]\b/g,'v2.6');
   const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
-    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[234]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[234]\b/g,'v2.5');
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[2345]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[2345]\b/g,'v2.6');
   }
   installVibrationControls();
   render();
