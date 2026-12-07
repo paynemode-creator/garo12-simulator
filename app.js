@@ -147,7 +147,7 @@
     reach_amamiya:[{id:'Udwb4NLR7LM',start:148,end:232,title:'雨宮SP 鵺 · ニコナナ',hitOnly:true}]
   });
   const RESULT_VIDEO_KEYS=new Set([...REACH_KEYS,'first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end']);
-  const resultKinds=key=>REACH_KEYS.has(key)?(key==='reach_full'?['symbol']:['symbol','miss','intro']):['win','loss','intro'];
+  const resultKinds=key=>REACH_KEYS.has(key)?(key==='reach_full'?['symbol']:['symbol','miss','intro']):key.startsWith('lt_ready_')?['lt7500','lt1500','ltend','intro']:['win','loss','intro'];
   const REACH_CLIP_KEY='garo12-reach-clips-v25';
   const reachClips={};
   function parseReachClip(line){
@@ -483,7 +483,7 @@
     const heading=document.createElement('b');heading.textContent='SP · RUSH 영상 결과별 등록 (v2.6)';panel.append(heading);
     const note=document.createElement('small');note.textContent='한 줄에 YouTube URL/ID 시작초 종료초 [진동시점 초] 입력 (최대 12개). 실제 결과와 일치하는 영상만 등록. 공통은 당락 전 구간만.';panel.append(note);
     const type=document.createElement('select');type.id='reachClipOutcome';
-    for(const [v,t] of [['symbol','당첨 전용'],['miss','미당첨 전용'],['win','승리·지속 전용'],['loss','패배·종료 전용'],['intro','공통 · 당락 전']]){const op=document.createElement('option');op.value=v;op.textContent=t;type.append(op);}panel.append(type);
+    for(const [v,t] of [['symbol','당첨 전용'],['miss','미당첨 전용'],['win','승리·지속 전용'],['loss','패배·종료 전용'],['lt7500','LT 7500 전용'],['lt1500','LT 1500 지속 전용'],['ltend','LT 종료 전용'],['intro','공통 · 당락 전']]){const op=document.createElement('option');op.value=v;op.textContent=t;type.append(op);}panel.append(type);
     const input=document.createElement('textarea');input.id='reachClipInput';input.rows=3;input.placeholder='YouTube URL 12 35';input.style.cssText='width:100%;box-sizing:border-box;';panel.append(input);
     const status=document.createElement('small');status.id='reachClipStatus';panel.append(status);
     function load(){
@@ -512,6 +512,11 @@
       if(!await playOfficialYouTube(key,meta,{preview:true})){toast('재생 실패 · 영상 설정을 확인하세요.');await wait(1300);}
       if(!s.busy)syncIdleEventArt();
     });panel.append(test);
+    const sources=document.createElement('details');const summary=document.createElement('summary');summary.textContent='공개 실기영상 후보 · 구간 확인 후 등록';sources.append(summary);
+    for(const [title,id] of [['C.F.O.G. 선읽기 · 산세이 공식','k4ZiBwPo4iA'],['심대원 고지 · 산세이 공식','WC3ywhOvHuM'],['검무 SP 포함 미션 영상 · 산세이 공식','GfXlGjCh01I']]){
+      const a=document.createElement('a');a.href='https://www.youtube.com/watch?v='+id;a.textContent=title;a.target='_blank';a.rel='noopener noreferrer';a.style.display='block';sources.append(a);
+    }
+    const ltSource=document.createElement('a');ltSource.href='https://www.pachibee.jp/machines/movie/125070002';ltSource.textContent='파치비 실기 영상 목록';ltSource.target='_blank';ltSource.rel='noopener noreferrer';sources.append(ltSource);panel.append(sources);
     $('videoUrlInput').parentElement.insertAdjacentElement('afterend',panel);load();
   }
   function refreshVideoDialog(){
@@ -520,7 +525,7 @@
     $('videoUrlInput').value=localVideoUrls[key]||'';
     $('videoEnabledCheck').checked=s.videoEnabled;
     $('officialVideosEnabledCheck').checked=s.officialVideosEnabled;
-    $('videoCount').textContent=`${EVENT_KEYS.filter(k=>importedVideoUrls[k]||localVideoUrls[k]||window.GARO_VIDEO_MAP?.[k]||officialScene(k)||videoInlineDemo[k]).length} / ${EVENT_KEYS.length} 연결`;
+    $('videoCount').textContent=`${EVENT_KEYS.filter(k=>importedVideoUrls[k]||localVideoUrls[k]||window.GARO_VIDEO_MAP?.[k]||officialScene(k)||videoInlineDemo[k]||(RESULT_VIDEO_KEYS.has(k)&&resultKinds(k).some(o=>(reachClips[k+':'+o]||[]).length))).length} / ${EVENT_KEYS.length} 연결`;
   }
   function openVideoDialog(){
     installReachClipControls();refreshVideoDialog();
@@ -1102,7 +1107,7 @@
           else if(step.key==='preview_hold'&&step.customCue)vibrate(HAPTICS.notice);
           else if(['reach_garosp','reach_sword','reach_amamiya','reach_full'].includes(step.key))vibrate(HAPTICS.strong);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
-          const played=await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
+          const played=step.customCue?false:await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
           if(!played)await motionFallback(step.key,step.ms);
         }
       }
@@ -1144,7 +1149,8 @@
     $el.battleSub.textContent='勝利の扉が開くか';$el.banner.textContent='運命を賭けた戦い';
     showEventArt(isFirst?'first_battle':battleModeScene());
     if(isFirst){playSoundEffect('cfog_red');}else audio('battle');
-    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:'intro'}))await wait(tempo(isFirst?10000:15000));
+    const key=isFirst?'first_battle':battleModeScene();
+    if(!await playSceneVideo(key,{push:true,outcome:'intro'})&&!(result==='win'&&await playSceneVideo(key,{push:true,outcome:'win'})))await wait(tempo(isFirst?10000:15000));
   }
   async function showBattleResult(success,message,effect=null,artKey=null){
     const ltEnd=artKey==='lt_end';
@@ -1240,7 +1246,8 @@
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
     const roll=force?0:Math.random(),test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.ltTry++;if(roll<.76)stats.ltKeep++;if(roll<.25)stats.lt7500++;
     showEventArt(ltModeScene());
-    audio('battle');if(!await playSceneVideo(ltModeScene(),{outcome:'intro'}))await wait(tempo(12000));
+    audio('battle');const ltKind=roll<.25?'lt7500':roll<.76?'lt1500':'ltend';
+    if(!await playSceneVideo(ltModeScene(),{outcome:ltKind})&&!await playSceneVideo(ltModeScene(),{outcome:'intro'}))await wait(tempo(12000));
     if(roll<.25){
       addPayout(7500,5);record('lt','마계 CHANCE · 7,500발 연속',7500,test);
       await showBattleResult(true,'7,500발 · LT 계속',null,'lt_7500');
