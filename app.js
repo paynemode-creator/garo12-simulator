@@ -39,7 +39,7 @@
     totalSpins:0,currentDry:0,totalHits:0,chargeHits:0,battleEntries:0,ltEntries:0,
     currentChain:0,bestChain:0,payout:0,spent:0,mode:'normal',labChain:false,
     speed:'1',rate:17,multiplier:1,sound:true,volume:.7,vibration:true,auto:false,busy:false,
-    history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
+    custom:{read:'default',notice:'off',hold:'default',sword:false,flash:'default'},holds:[],detail:null,history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
     minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern',videoEnabled:true,officialVideosEnabled:true
   });
   const s = fresh();
@@ -76,6 +76,16 @@
   s.vibration=s.vibration!==false;
   s.videoEnabled=s.videoEnabled!==false;
   s.officialVideosEnabled=s.officialVideosEnabled!==false;
+  const CUSTOM_DEFAULT={read:'default',notice:'off',hold:'default',sword:false,flash:'default'};
+  s.custom={...CUSTOM_DEFAULT,...(s.custom||{})};
+  const validCustom={read:['default','chance','big','hot','none'],notice:['off','saki','atsu','celebrate'],hold:['default','both','sword','garo'],flash:['default','more','none']};
+  for(const [k,values] of Object.entries(validCustom))if(!values.includes(s.custom[k]))s.custom[k]=CUSTOM_DEFAULT[k];
+  s.custom.sword=s.custom.sword===true;
+  s.holds=Array.isArray(s.holds)?s.holds.filter(h=>h&&['symbol','charge','miss'].includes(h.roll)&&h.multiplier===Number(s.multiplier)&&Array.isArray(h.cues)).slice(0,4):[];
+  const blankDetail=()=>({normal:0,symbol:0,charge:0,firstTry:0,firstWin:0,extTry:0,extWin:0,ltTry:0,ltKeep:0,lt7500:0,paid:0,spent:0,reach:{},cue:{},bins:{}});
+  const blankStats=()=>({since:new Date().toISOString(),live:blankDetail(),batch:blankDetail(),test:blankDetail()});
+  if(!s.detail?.live||!s.detail?.batch||!s.detail?.test)s.detail=blankStats();
+  let batchActive=false;
   s.auto=false;s.busy=false;
   let interval=null,autoTimer=null,toastTimer=null,audioCtx=null;
   // Temporary UI state only: a real draw/CHARGE ended autoplay and awaits a manual turn.
@@ -975,6 +985,8 @@
   }
   function record(type,title,balls,test=false,hitSpin=0){
     s.lastPayout=balls;
+    test=test||Number(s.multiplier)!==1;
+    statGroup(test,batchActive).paid+=balls;
     if(test)s.testEvents++;
     s.history.unshift({type,title,balls,test,spin:s.totalSpins,hitSpin:Math.max(0,Math.round(hitSpin)),time:Date.now()});
     s.history=s.history.slice(0,70);
@@ -1031,7 +1043,7 @@
     $el.statusText.textContent=s.completed?'COMPLETE · 95,000발 달성 · 플레이 종료':autoStoppedByHit
       ? `${autoStopReason} · ${s.busy?'당첨 연출 진행 중':'자동 OFF · 수동 회전으로 계속'}`
       : `${s.busy?'연출 진행 중':s.auto?'자동 회전 중':'대기 중'} · ${s.multiplier===1?'실제 스펙':'테스트 확률'} ×${s.multiplier}`;
-    drawChart();storage();
+    renderHolds();drawChart();storage();
   }
   function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function drawChart(){
@@ -1086,11 +1098,12 @@
         $el.screenFocus.style.opacity='0';
         for(const step of script.scenes){
           showEventArt(step.key);
-          if(step.key==='preview_hold')vibrate(HAPTICS.notice);
+          if(step.customCue&&step.phase.includes('剣ブル'))vibrate(HAPTICS.strong);
+          else if(step.key==='preview_hold'&&step.customCue)vibrate(HAPTICS.notice);
           else if(['reach_garosp','reach_sword','reach_amamiya','reach_full'].includes(step.key))vibrate(HAPTICS.strong);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
-          const played=await playSceneVideo(step.key,{outcome:script.outcome});
-          if(!played)await wait(tempo(step.ms));
+          const played=await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
+          if(!played)await motionFallback(step.key,step.ms);
         }
       }
       if(script.outcome==='miss' && script.scenes.length){
@@ -1102,6 +1115,7 @@
       clearInterval(interval);interval=null;$el.reels.classList.remove('spinning');
     }
     if(script.outcome==='miss'){hideEventArt(true);$el.screenFocus.style.opacity='1';}
+    if(script.outcome!=='charge')await stopReelsSequential(script.outcome==='symbol'&&!script.revival,script.scenes.length>0);
     if(script.outcome==='charge'){
       // Charge uses a 2R animation, not the triple-seven symbol match.
       setReels(3,5,7);
@@ -1160,14 +1174,20 @@
   }
   async function normalTurn(force){
     s.totalSpins++;s.currentDry++;s.spent+=250/s.rate;updateMinNet();
-    const roll=normalRoll(force);
-    const script=buildNormalScript(roll);
+    const hold=force?makeHold(true):s.holds.shift()||makeHold(false);
+    const roll=hold.roll,test=force||hold.multiplier!==1;
+    const stats=statGroup(test);countSpin(stats,roll);
+    const script=customScript(buildNormalScript(roll),hold);
+    for(const key of new Set(script.scenes.map(x=>x.key).filter(k=>REACH_KEYS.has(k))))statCue(stats.reach,key,roll==='symbol');
+    for(const key of hold.cues)statCue(stats.cue,key,roll==='symbol');
+    renderHolds();
     phaseView();
     await showSpinning(script);
+    if(script.revival)await showRevival();
     // Stop before all winner SFX and animation; the animation is still awaited normally.
     stopAutoAtHit(roll);
     if(roll==='miss'){
-      randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='まだ、終わらない。';
+      $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='まだ、終わらない。';
       setInfo(`${fmt(s.currentDry)}회전 · 미당첨`, 'NEXT SPIN');
       syncIdleEventArt();
       addPoint();return;
@@ -1176,17 +1196,17 @@
     s.currentDry=0;
     if(roll==='charge'){
       s.chargeHits++;s.currentChain=0;s.payout+=300;s.totalHits++;
-      record('charge','GARO CHARGE · 2R',300,false,hitSpin);
-      await showBigWinner(300,'GARO CHARGE',false,'charge');
+      record('charge','GARO CHARGE · 2R',300,test,hitSpin);
+      await showBigWinner(300,'GARO CHARGE',test,'charge');
       $el.focusKicker.textContent='GARO CHARGE';$el.focusSub.textContent='2R · 300 BALLS';
       finishChain();setInfo('GARO CHARGE 당첨 · 통상 복귀','CHARGE COMPLETE');
       return;
     }
-    s.labChain=Boolean(force);
-    addPayout(1500,1);record('normal','액정 도안 당첨 · 10R',1500,force,hitSpin);
+    s.labChain=test;
+    addPayout(1500,1);record('normal','액정 도안 당첨 · 10R',1500,test,hitSpin);
     playSoundEffect('prewin_gold');
-    await showBigWinner(1500,'図柄揃い',force,'bigwin');
-    const firstWin=Math.random()<.5;
+    await showBigWinner(1500,'図柄揃い',test,'bigwin');
+    const firstWin=Math.random()<.5;stats.firstTry++;if(firstWin)stats.firstWin++;
     await showConfrontation(true,firstWin?'win':'loss');
     await showBattleResult(firstWin,firstWin?'극한 7500 배틀 진입':'1,500발 획득 후 통상 복귀',null,'first_battle');
     if(firstWin){
@@ -1198,7 +1218,7 @@
   }
   async function battleTurn(force){
     clearShow();s.busy=true;
-    const success=force||Math.random()<.5,test=force||s.labChain;
+    const success=force||Math.random()<.5,test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.extTry++;if(success)stats.extWin++;
     await showConfrontation(false,success?'win':'loss');
     if(success){
       addPayout(7500,5);s.ltEntries++;record('lt','극한 7500 승리 · LT 진입',7500,test);
@@ -1218,7 +1238,7 @@
     clearShow();$el.screenFocus.style.opacity='0';$el.battleOverlay.hidden=false;
     $el.battleOverlay.dataset.kind='lt';$el.battleEyebrow.textContent='MAKAI CHANCE · LUCKY TRIGGER';$el.battleTitle.innerHTML='魔戒<br>CHANCE';
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
-    const roll=force?0:Math.random(),test=force||s.labChain;
+    const roll=force?0:Math.random(),test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.ltTry++;if(roll<.76)stats.ltKeep++;if(roll<.25)stats.lt7500++;
     showEventArt(ltModeScene());
     audio('battle');if(!await playSceneVideo(ltModeScene(),{outcome:'intro'}))await wait(tempo(12000));
     if(roll<.25){
@@ -1269,30 +1289,133 @@
       render();scheduleAuto();
     }
   }
+
+  function statGroup(test=false,batch=false){return s.detail[test?'test':batch?'batch':'live'];}
+  function statCue(map,key,hit){const x=map[key]||(map[key]={shown:0,hit:0});x.shown++;if(hit)x.hit++;}
+  function countSpin(d,roll){
+    d.normal++;d.spent+=250/s.rate;if(roll==='symbol')d.symbol++;if(roll==='charge')d.charge++;
+    if(roll!=='miss'){const n=s.currentDry,b=n<=100?'1-100':n<=200?'101-200':n<=300?'201-300':n<=500?'301-500':n<=1000?'501-1000':'1001+';d.bins[b]=(d.bins[b]||0)+1;}
+  }
+  function cueTrial(roll,target,coverage,multiplier){
+    if(roll==='charge')return false;
+    const p=multiplier/437.49,q=1-p-multiplier/1749.97;
+    const f=target>=1?0:Math.min(1,p*coverage*(1-target)/(target*q));
+    return Math.random()<(roll==='symbol'?coverage:f);
+  }
+  function makeHold(force=false){
+    const roll=normalRoll(force),c={...s.custom},m=Number(s.multiplier),cues=[];
+    if(c.read!=='none'&&cueTrial(roll,{default:.08,chance:.4,big:.87,hot:1}[c.read]||.08,.7,m))cues.push('C.F.O.G.');
+    if(c.notice!=='off'&&cueTrial(roll,{saki:.25,atsu:.45,celebrate:1}[c.notice],.65,m))cues.push(c.notice==='saki'?'先牙狼':c.notice==='atsu'?'アツ牙狼':'先祝');
+    if(c.sword&&roll==='symbol'&&Math.random()<.5)cues.push('剣ブル');
+    if(c.flash!=='none'&&roll==='symbol'&&Math.random()<(c.flash==='more'?.5:.15))cues.push('サンセイフラッシュ');
+    const color=cues.length?(c.hold==='sword'?'剣':c.hold==='garo'?'GARO':c.hold==='both'?(Math.random()<.5?'剣':'GARO'):'赤'):'●';
+    return {roll,cues,color,multiplier:m,custom:c};
+  }
+  function addHold(){
+    if(s.completed||s.mode!=='normal'||s.holds.length>=4)return;
+    const h=makeHold();s.holds.push(h);renderHolds();storage();
+  }
+  function renderHolds(){
+    const bar=$('v26Hold');if(!bar)return;
+    for(let i=0;i<4;i++){const cell=bar.children[i],h=s.holds[i];cell.textContent=h?h.color:'○';cell.style.background=h?.cues?.length?'#6b2923':'#24242d';cell.title=h?.cues?.join(' / ')||'保留';}
+    $('v26HoldInfo').textContent='保留 '+s.holds.length+'/4'+(s.holds[0]?.cues?.length?' · '+s.holds[0].cues.join(' / '):'');
+    $('v26AddHold').disabled=s.completed||s.mode!=='normal'||s.holds.length>=4;
+    $('probSelect').disabled=s.holds.length>0||s.busy||s.mode!=='normal';
+  }
+  function customScript(script,h){
+    const c=h.custom||s.custom,cues=h.cues||[];
+    // Generic reach remains, but only the conditional draw emits a named custom cue.
+    script.scenes=script.scenes.filter(x=>x.key!=='preview_hold'&&(c.read!=='none'||x.key!=='preview_knight'));
+    if(cues.length&&script.outcome!=='charge')script.scenes.unshift({key:'preview_hold',phase:cues.join(' · '),ms:2500,customCue:true});
+    if(script.outcome==='symbol'&&script.className!=='guaranteed-hit'&&Math.random()<.035)script.revival=true;
+    return script;
+  }
+  async function stopReelsSequential(win,reach){
+    const a=win?7:randInt(1,9),c=win||reach?a:randInt(1,9);
+    let b=win?7:randInt(1,9);if(!win&&a===b&&b===c)b=b%9+1;
+    hideEventArt(true);$el.screenFocus.style.opacity='1';
+    const nodes=[...$el.reels.children];
+    for(const [i,v] of [[0,a],[2,c],[1,b]]){
+      nodes[i].textContent=v;nodes[i].animate?.([{transform:'translateY(-10px)',opacity:.5},{transform:'translateY(0)',opacity:1}],{duration:Math.min(300,tempo(280))});
+      await wait(tempo(i===2&&reach?550:200));
+    }
+  }
+  async function showRevival(){
+    setInfo('ハズレ…','復活待機');await wait(tempo(1800));
+    flash();vibrate(HAPTICS.win);setReels(7,7,7);setInfo('復活 · 도안 당첨','復活大当り');await wait(tempo(2300));
+  }
+  async function motionFallback(key,ms){
+    const art=$el.extremeModeArt;
+    const anim=art?.animate?.([{filter:'brightness(.8)',transform:'scale(1)'},{filter:'brightness(1.12)',transform:'scale(1.035)'},{filter:'brightness(.95)',transform:'scale(1)'}],{duration:Math.max(1,tempo(ms)),easing:'ease-in-out'});
+    try{await wait(tempo(ms));}finally{anim?.cancel();}
+  }
+  function installV26(){
+    const root=document.querySelector('.machine-column')||$el.display.parentElement;
+    const style=document.createElement('style');
+    style.textContent='.v26-controls{padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#111118;border:1px solid #8e743e;border-radius:10px;margin:8px 0;color:#f2deb0}.v26-controls button,.v26-dialog button,.v26-dialog select{padding:8px;background:#26222a;color:#f5dfb1;border:1px solid #8e743e;border-radius:6px}.v26-dialog{max-width:min(94vw,560px);max-height:88dvh;overflow:auto;background:#15151e;color:#f4e6c7;border:1px solid #bca46b;border-radius:12px;padding:16px}.v26-dialog label{display:grid;gap:4px;margin:9px 0}.v26-dialog pre{white-space:pre-wrap;font-size:12px}';
+    document.head.append(style);
+    const row=document.createElement('div');row.className='v26-controls';
+    const btn=(label,fn,id)=>{const b=document.createElement('button');b.type='button';b.textContent=label;if(id)b.id=id;b.addEventListener('click',fn);return b;};
+    const info=document.createElement('small');info.id='v26HoldInfo';row.append(info);
+    const hold=document.createElement('div');hold.id='v26Hold';hold.style.cssText='display:flex;gap:4px;';for(let i=0;i<4;i++){const x=document.createElement('b');x.style.cssText='min-width:34px;height:32px;display:grid;place-items:center;border:1px solid #987b42;border-radius:50%;font-size:12px;';hold.append(x);}row.append(hold,btn('보류 추가',addHold,'v26AddHold'));
+    const dialog=document.createElement('dialog');dialog.className='v26-dialog';document.body.append(dialog);
+    const open=()=>{if(dialog.showModal){if(!dialog.open)dialog.showModal();}else dialog.setAttribute('open','');};
+    const close=()=>{if(dialog.close)dialog.close();else dialog.removeAttribute('open');};
+    const heading=document.createElement('h3');const body=document.createElement('div');dialog.append(heading,body,btn('닫기',close));
+    function customMenu(){
+      heading.textContent='演出 CUSTOM · 실기 명칭 기반';body.replaceChildren();
+      const fields=[['read','先読み信頼度',[['default','デフォルト'],['chance','チャンス 40%'],['big','大チャンス 87%'],['hot','激アツ · 초찬스'],['none','先読みなし']]],['notice','先示唆',[['off','OFF'],['saki','先牙狼 25%'],['atsu','アツ牙狼 45%'],['celebrate','先祝 · 초찬스']]],['hold','保留変化',[['default','デフォルト'],['both','牙狼剣・GARO'],['sword','牙狼剣'],['garo','GARO']]],['flash','サンセイフラッシュ',[['default','デフォルト'],['more','多め'],['none','なし']]]];
+      for(const [key,title,opts] of fields){const l=document.createElement('label');l.textContent=title;const select=document.createElement('select');for(const [v,t] of opts){const o=document.createElement('option');o.value=v;o.textContent=t;select.append(o);}select.value=s.custom[key];select.addEventListener('change',()=>{s.custom[key]=select.value;storage();});l.append(select);body.append(l);}
+      const l=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.checked=s.custom.sword;check.addEventListener('change',()=>{s.custom.sword=check.checked;storage();});l.append('剣ブル 설정',check);body.append(l);
+      const note=document.createElement('p');note.textContent='신뢰도는 공개 자료의 목표치, 출현 빈도와 초찬스 100% 처리는 시뮬레이터 가정입니다. 이미 등록한 보류에는 이전 설정 유지. 보류는 소비할 때만 구슬 차감.';body.append(note);open();
+    }
+    function statsMenu(){
+      heading.textContent='상세 통계 · v2.6 이후';body.replaceChildren();const pre=document.createElement('pre');
+      const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'—';
+      pre.textContent=Object.entries({live:'일반 플레이',batch:'1,000회 실험',test:'강제·배수 테스트'}).map(([k,t])=>{const d=s.detail[k];return t+'\n회전 '+d.normal+' / 도안 '+d.symbol+' / CHARGE '+d.charge+'\n도안 확률 '+(d.symbol?'1/'+(d.normal/d.symbol).toFixed(1):'—')+'\n1차 '+d.firstWin+'/'+d.firstTry+' ('+pct(d.firstWin,d.firstTry)+') / 극한 '+d.extWin+'/'+d.extTry+' ('+pct(d.extWin,d.extTry)+')\nLT 지속 '+pct(d.ltKeep,d.ltTry)+' / 7500 '+pct(d.lt7500,d.ltTry)+'\n수지 '+Math.round(d.paid-d.spent)+'발\n리치 '+Object.entries(d.reach).map(([k,x])=>labelScene(k)+' '+x.hit+'/'+x.shown).join(', ')+'\n예고 '+Object.entries(d.cue).map(([k,x])=>k+' '+x.hit+'/'+x.shown).join(', ')+'\n당첨 G '+Object.entries(d.bins).map(([k,v])=>k+': '+v).join(', ');}).join('\n\n');body.append(pre);
+      body.append(btn('CSV 저장',exportStats));open();
+    }
+    function exportStats(){
+      const rows=[['group','metric','value','denominator']];
+      for(const k of ['live','batch','test']){const d=s.detail[k];for(const [metric,v] of Object.entries(d)){if(typeof v==='number')rows.push([k,metric,v,'']);else for(const [name,x] of Object.entries(v))rows.push([k,metric+':'+name,typeof x==='number'?x:x.hit,typeof x==='number'?'':x.shown]);}}
+      for(const h of s.history)rows.push([h.test?'test_history':'history',h.title,h.balls,h.hitSpin??'']);
+      const csv='\uFEFF'+rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+      const u=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='garo12-v26-stats.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);
+    }
+    row.append(btn('CUSTOM',customMenu),btn('상세 통계',statsMenu),btn('전체화면',async()=>{
+      if(document.fullscreenElement){await document.exitFullscreen?.();return;}
+      try{if(document.documentElement.requestFullscreen){await document.documentElement.requestFullscreen();return;}}catch(e){}
+      document.body.classList.toggle('zoom-mode');root.scrollIntoView({block:'start'});setTimeout(drawChart,120);
+    }));
+    root.prepend(row);renderHolds();
+  }
+
   function simulateBatch(){
     if(s.completed){toast('컴플리트 종료 상태입니다. 기록 초기화 후 다시 시작하세요.');return;}
     if(s.busy||s.mode!=='normal'){toast('통상 상태에서만 1,000회 실험할 수 있습니다.');return;}
     autoStoppedByHit=false;autoStopReason='';
     if(s.auto)toggleAuto(false);
-    s.busy=true;const before=s.payout;
+    if(s.holds.length){toast('보류를 먼저 소진한 후 통계 실험을 시작하세요.');return;}
+    s.busy=true;const before=s.payout;const batch=statGroup(Number(s.multiplier)!==1,true);batchActive=true;
     let processed=0;
     for(let i=1;i<=1000;i++){
       processed=i;
       s.totalSpins++;s.currentDry++;s.spent+=250/s.rate;updateMinNet();
-      const roll=normalRoll(false);
+      const roll=normalRoll(false);countSpin(batch,roll);
       if(roll==='charge'){
         const hitSpin=s.currentDry;s.currentDry=0;s.payout+=300;s.chargeHits++;s.totalHits++;s.lastPayout=300;
         record('charge','GARO CHARGE · 2R',300,false,hitSpin);
       }else if(roll==='symbol'){
         const hitSpin=s.currentDry;s.currentDry=0;addPayout(1500,1);
         record('normal','액정 도안 당첨 · 10R',1500,false,hitSpin);
-        if(!hasReachedComplete()&&Math.random()<.5){
+        if(!hasReachedComplete())batch.firstTry++;
+        if(!hasReachedComplete()&&Math.random()<.5){batch.firstWin++;batch.extTry++;
           s.battleEntries++;
-          if(Math.random()<.5){
+          if(Math.random()<.5){batch.extWin++;
             addPayout(7500,5);s.ltEntries++;record('lt','극한 7500 승리 · LT 진입',7500);
             let keep=true,guard=0;
             while(keep&&guard++<10000&&!hasReachedComplete()){
-              const lt=Math.random();
+              const lt=Math.random();batch.ltTry++;if(lt<.76)batch.ltKeep++;if(lt<.25)batch.lt7500++;
               if(lt<.25){addPayout(7500,5);record('lt','마계 CHANCE · 7,500발 연속',7500)}
               else if(lt<.76){addPayout(1500,1);record('lt','마계 CHANCE · 1,500발 지속',1500)}
               else {addPayout(1500,1);record('lt','마계 CHANCE · 1,500발 종료',1500);keep=false}
@@ -1304,7 +1427,7 @@
       if(i%8===0)addPoint(true);
       if(hasReachedComplete())break;
     }
-    s.busy=false;s.mode='normal';s.labChain=false;
+    batchActive=false;s.busy=false;s.mode='normal';s.labChain=false;
     if(hasReachedComplete()){
       markComplete();setInfo('MY 95,000발 · 컴플리트 달성','COMPLETE');
     }else{
@@ -1328,7 +1451,7 @@
   function reset(){
     if(s.busy){toast('연출 종료 후 초기화할 수 있습니다.');return;}
     if(!confirm('모든 회전 기록·출구슬·수지 그래프를 초기화할까요?'))return;
-    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration};
+    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats()};
     Object.assign(s,fresh(),settings);clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
@@ -1410,5 +1533,6 @@
     if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[2345]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[2345]\b/g,'v2.6');
   }
   installVibrationControls();
+  installV26();
   render();
 })();
