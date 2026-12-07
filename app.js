@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.3 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.4 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -38,7 +38,7 @@
   const fresh = () => ({
     totalSpins:0,currentDry:0,totalHits:0,chargeHits:0,battleEntries:0,ltEntries:0,
     currentChain:0,bestChain:0,payout:0,spent:0,mode:'normal',labChain:false,
-    speed:'1',rate:17,multiplier:1,sound:true,volume:.7,auto:false,busy:false,
+    speed:'1',rate:17,multiplier:1,sound:true,volume:.7,vibration:true,auto:false,busy:false,
     history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
     minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern',videoEnabled:true,officialVideosEnabled:true
   });
@@ -73,6 +73,7 @@
   s.volume=Number.isFinite(s.volume)?Math.min(1,Math.max(0,s.volume)):.7;
   if(!['sword','shindai'].includes(s.extremeNotify))s.extremeNotify='sword';
   if(!['modern','classic','vfog'].includes(s.ltPresentation))s.ltPresentation='modern';
+  s.vibration=s.vibration!==false;
   s.videoEnabled=s.videoEnabled!==false;
   s.officialVideosEnabled=s.officialVideosEnabled!==false;
   s.auto=false;s.busy=false;
@@ -132,6 +133,10 @@
   const youtubeSource=$('sceneYouTubeOpen');
   const youtubeMuteButton=$('sceneYouTubeSound');
   let youtubePlayer=null, youtubeAPIPromise=null, youtubeUnavailable=false;
+  function syncVideoSound(){
+    videoElement.volume=s.volume;videoElement.muted=!s.sound;
+    try{if(youtubePlayer){youtubePlayer.setVolume(Math.round(s.volume*100));if(s.sound)youtubePlayer.unMute();else youtubePlayer.mute();youtubeMuteButton.hidden=!s.sound;youtubeMuteButton.textContent=youtubePlayer.isMuted()?'🔊 소리 켜기':'🔇 음소거';}}catch(e){}
+  }
   function officialScene(key,outcome){
     if(!s.officialVideosEnabled)return null;
     const v=PUBLIC_YOUTUBE_SCENES[key];
@@ -171,7 +176,8 @@
     youtubeMuteButton.textContent='🔊 소리 켜기';
     videoProg.style.width='0%';videoPush.hidden=true;
     return new Promise(resolve=>{
-      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false,lastTime=-1,lastProgress=Date.now();
+      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false,lastTime=-1,lastProgress=Date.now(),mutedRetry=false,hasPlayed=false;
+      const retryMuted=()=>{if(done||hasPlayed||mutedRetry)return;mutedRetry=true;try{player.mute();player.playVideo();videoStatus.textContent='실기영상 · '+meta.title+' · 자동 소리 차단 (소리 켜기 가능)';youtubeMuteButton.textContent='🔊 소리 켜기';}catch(e){cleanup(false);}clearTimeout(startTimeout);startTimeout=setTimeout(()=>cleanup(false),7000);};
       const cleanup=success=>{
         if(done)return;done=true;
         clearInterval(timeout);clearTimeout(startTimeout);clearInterval(pushMonitor);
@@ -204,13 +210,15 @@
               onReady:e=>{
                 if(done)return;
                 try{
-                  e.target.mute(); // Most browsers block autoplay with sound.
+                  e.target.setVolume(Math.round(s.volume*100));
+                  if(s.sound)e.target.unMute();else e.target.mute();
                   e.target.playVideo();
                   if(typeof e.target.setPlaybackRate==='function')
                     e.target.setPlaybackRate(Math.min(2,mediaSpeed()));
-                  videoStatus.textContent='실기영상 · '+meta.title+' · 🔇 (소리 켜기 가능)';
+                  videoStatus.textContent='실기영상 · '+meta.title;
+                  youtubeMuteButton.textContent=s.sound?'🔇 음소거':'🔊 소리 켜기';
                   clearTimeout(startTimeout);
-                  startTimeout=setTimeout(()=>cleanup(false),9000);
+                  startTimeout=setTimeout(()=>{if(s.sound&&!mutedRetry)retryMuted();else cleanup(false);},3500);
                   timeout=setInterval(()=>{
                     if(done)return;
                     try{
@@ -226,7 +234,8 @@
               onStateChange:e=>{
                 if(done)return;
                 if(e.data===1){
-                  clearTimeout(startTimeout);
+                  hasPlayed=true;clearTimeout(startTimeout);
+                  try{youtubeMuteButton.textContent=player.isMuted()?'🔊 소리 켜기':'🔇 음소거';}catch(e){}
                   if(push&&!pushFired&&!pushMonitor)pushMonitor=setInterval(()=>{
                     if(done||pushFired||!player||typeof player.getCurrentTime!=='function')return;
                     try{
@@ -246,6 +255,7 @@
                 }
                 if(e.data===0){cleanup(true);}
               },
+              onAutoplayBlocked:()=>{if(!hasPlayed&&s.sound&&!mutedRetry)retryMuted();else if(!hasPlayed)cleanup(false);},
               onError:()=>cleanup(false)
             }
           });
@@ -258,7 +268,7 @@
     if(!s.sound||!youtubePlayer)return;
     try{
       if(youtubePlayer.isMuted?.()){
-        youtubePlayer.unMute();youtubePlayer.setVolume(Math.round(s.volume*100));
+        youtubePlayer.unMute();youtubePlayer.setVolume(Math.round(s.volume*100));youtubePlayer.playVideo();
         youtubeMuteButton.textContent='🔇 음소거';
       }else{
         youtubePlayer.mute();youtubeMuteButton.textContent='🔊 소리 켜기';
@@ -736,6 +746,7 @@
     s.volume=Number(e.target.value)/100;
     $('volumeText').textContent=e.target.value+'%';
     Object.values(soundPlayers).forEach(player=>player.volume=s.volume);
+    videoElement.volume=s.volume;try{youtubePlayer?.setVolume(Math.round(s.volume*100));}catch(e){}
     storage();
   });
   document.querySelectorAll('[data-sfx-preview]').forEach(btn=>btn.addEventListener('click',()=>{
@@ -768,7 +779,28 @@
       });
     }catch(e){}
   }
-  function vibrate(pattern){try{if(navigator.vibrate)navigator.vibrate(pattern)}catch(e){}}
+  const HAPTICS=Object.freeze({
+    notice:[150],strong:[100,70,100,70,250],charge:[180,80,300],
+    win:[200,80,300,80,500],first:[250,100,400],
+    extreme:[300,100,500,100,800],lt:[500,100,300,100,500],
+    complete:[500,120,500,120,500,120,1000]
+  });
+  function vibrate(pattern){try{return s.vibration&&typeof navigator.vibrate==='function'&&navigator.vibrate(pattern);}catch(e){return false;}}
+  function installVibrationControls(){
+    const dialog=$('soundDialog');if(!dialog||$('vibrationEnabled'))return;
+    const panel=document.createElement('div');panel.style.cssText='padding:12px;margin:12px 0;border:1px solid #bca46b66;border-radius:10px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;';
+    const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:8px;cursor:pointer;';
+    const check=document.createElement('input');check.type='checkbox';check.id='vibrationEnabled';check.checked=s.vibration;
+    label.append(check,document.createTextNode('휴대폰 진동 ON/OFF'));panel.append(label);
+    check.addEventListener('change',()=>{s.vibration=check.checked;if(!s.vibration)try{navigator.vibrate?.(0);}catch(e){}storage();});
+    for(const [name,pattern] of [['777 진동 테스트',HAPTICS.win],['7500 진동 테스트',HAPTICS.extreme]]){
+      const btn=document.createElement('button');btn.type='button';btn.textContent=name;btn.style.cssText='padding:8px;border:1px solid #bca46b;border-radius:6px;background:#242018;color:#f6dfab;cursor:pointer;';
+      btn.addEventListener('click',()=>{const msg=!s.vibration?'진동 설정을 ON으로 변경하세요.':typeof navigator.vibrate!=='function'?'이 브라우저는 웹 진동 미지원':vibrate(pattern)?'진동 요청 완료 · 실제 진동을 확인하세요.':'진동 요청 차단 · 기기 설정 확인';status.textContent=msg;});panel.append(btn);
+    }
+    const status=document.createElement('small');status.style.cssText='flex-basis:100%;';status.textContent='안드로이드 지원 브라우저 · iOS 웹 진동 미지원';panel.append(status);
+    const volume=$('soundVolume');const row=volume?.closest('label')||volume?.parentElement;
+    if(row&&row!==dialog)row.insertAdjacentElement('afterend',panel);else dialog.append(panel);
+  }
   function burst(count=50){
     if(s.speed==='fast')return;
     const fragment=document.createDocumentFragment();
@@ -842,7 +874,7 @@
     s.history=s.history.slice(0,70);
     addPoint(true);
     playSoundEffect('complete');
-    burst(150);flash();vibrate([180,80,220,80,280]);
+    burst(150);flash();vibrate(HAPTICS.complete);
     toast('COMPLETE! MY 95,000발 달성 · 플레이 종료');
   }
   function addPoint(force=false){
@@ -963,6 +995,8 @@
         $el.screenFocus.style.opacity='0';
         for(const step of script.scenes){
           showEventArt(step.key);
+          if(step.key==='preview_hold')vibrate(HAPTICS.notice);
+          else if(['reach_garosp','reach_sword','reach_amamiya','reach_full'].includes(step.key))vibrate(HAPTICS.strong);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
           const played=await playSceneVideo(step.key,{outcome:script.outcome});
           if(!played)await wait(tempo(step.ms));
@@ -992,7 +1026,7 @@
     $el.banner.textContent=amount===7500?'7500 EXTREME BONUS':amount===300?'GARO CHARGE':'BIG BONUS';
     $el.screenMessage.textContent=lab?'TEST 당첨 · 기록 반영':`축하합니다 · ${fmt(amount)}발 당첨`;
     showEventArt(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
-    burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate([35,45,75]);
+    burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate(amount===7500?HAPTICS.extreme:amount===300?HAPTICS.charge:HAPTICS.win);
     render();
     const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
     if(!played)await wait(tempo(amount===7500?6500:amount===300?4000:6000));
@@ -1016,7 +1050,7 @@
     $el.battleSub.textContent=message;
     $el.banner.textContent=ltEnd?'LT 1,500 BONUS · 終了':success?'GOLDEN VICTORY':'CHALLENGE FAILED';
     if(artKey)showEventArt(artKey);
-    if(success){flash();burst(70);if(effect)playSoundEffect(effect);else audio('win')}else audio('loss');
+    if(success){flash();burst(70);if(effect)playSoundEffect(effect);else audio('win');if(firstStage)vibrate(HAPTICS.first);else if(artKey==='battle_success'||artKey==='lt_7500')vibrate(HAPTICS.extreme);else vibrate(HAPTICS.win);}else audio('loss');
     if(!artKey || !await playSceneVideo(artKey))await wait(tempo(success?4000:3000));
   }
   const normalRoll = (force=false) => {
@@ -1080,7 +1114,7 @@
       await showBattleResult(true,'7,500발 + 魔戒 CHANCE LT','battle_victory','battle_success');
       await showBigWinner(7500,'極限 7500',test,'battle_success');
       // Change mode only AFTER the 7500 victory animation completes.
-      s.mode='lt';
+      s.mode='lt';vibrate(HAPTICS.lt);
       setInfo('마계 CHANCE LT 돌입 · 결전을 진행하세요','MAKAI CHANCE LT');
       toast('극한 7500 돌파! 마계 CHANCE LT 진입');
     }else{
@@ -1203,7 +1237,7 @@
   function reset(){
     if(s.busy){toast('연출 종료 후 초기화할 수 있습니다.');return;}
     if(!confirm('모든 회전 기록·출구슬·수지 그래프를 초기화할까요?'))return;
-    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume};
+    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration};
     Object.assign(s,fresh(),settings);clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
@@ -1221,8 +1255,8 @@
       if(audioCtx.state==='suspended') audioCtx.resume().catch(()=>{});
     }catch(e){}
   }
-  document.addEventListener('pointerdown',unlockAudioOnGesture,{passive:true,once:true});
-  document.addEventListener('keydown',unlockAudioOnGesture,{once:true});
+  document.addEventListener('pointerdown',unlockAudioOnGesture,{passive:true});
+  document.addEventListener('keydown',unlockAudioOnGesture);
   $('spinButton').addEventListener('click',()=>executeTurn());
   $('swordButton').addEventListener('click',()=>{if(s.completed)return;if(consumeScenePush())return;if(s.busy){audio('tap');flash();return;}executeTurn();});
   $('forceWin').addEventListener('click',()=>{if(s.completed)return;if(s.busy){toast('연출이 끝난 뒤 테스트하세요.');return;}toast('TEST · 이번 판정은 강제 성공으로 처리합니다.');executeTurn(true);});
@@ -1241,7 +1275,7 @@
   });
   $('probSelect').addEventListener('change',e=>{s.multiplier=Number(e.target.value);render();toast(s.multiplier===1?'실제 확률로 변경':'테스트 확률 배수가 적용되었습니다.');});
   document.querySelectorAll('[data-speed]').forEach(btn=>btn.addEventListener('click',()=>{s.speed=btn.dataset.speed;render();}));
-  $('soundToggle').addEventListener('click',()=>{s.sound=!s.sound;render();audio('tap');if(s.sound)toast('효과음 ON · 음향 설정에서 테스트할 수 있습니다.');});
+  $('soundToggle').addEventListener('click',()=>{s.sound=!s.sound;syncVideoSound();if(s.sound)unlockAudioOnGesture();render();audio('tap');if(s.sound)toast('효과음 ON · 음향 설정에서 테스트할 수 있습니다.');});
   $('extremeNotify').addEventListener('change',e=>{s.extremeNotify=e.target.value;render();toast('극한7500 고지 연출 변경');});
   $('ltPresentation').addEventListener('change',e=>{s.ltPresentation=e.target.value;render();toast('LT 연출 모드 변경 · 당첨 확률 동일');});
   $('previewSceneButton').addEventListener('click',()=>{
@@ -1278,5 +1312,12 @@
   if(s.mode==='normal'){
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
+  // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
+  document.title=document.title.replace(/v2\.[23]\b/g,'v2.4');
+  const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[23]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[23]\b/g,'v2.4');
+  }
+  installVibrationControls();
   render();
 })();
