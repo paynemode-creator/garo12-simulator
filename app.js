@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.4 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.5 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -129,6 +129,36 @@
     lt_ready_vfog:{id:'Udwb4NLR7LM',start:666,end:684,title:'魔戒CHANCE V.F.O.G. · ニコナナ'},
     lt_7500:{id:'Mxp71KdkV6s',start:0,end:27,title:'LT 7,500발 · 산세이 공식'}
   });
+  // Public chapter boundaries: Niconana's 2025-08-01 description lists
+  // 01:22 Gai, 02:28 Nue, 03:52 bonus. Keep these clips symbol-only.
+  const REACH_KEYS=new Set(['reach_2d','reach_song','reach_drive','reach_sword','reach_garosp','reach_amamiya','reach_full']);
+  const REACH_ALTERNATES=Object.freeze({
+    reach_garosp:[{id:'Udwb4NLR7LM',start:82,end:148,title:'牙狼SP 心滅ガイ · ニコナナ',hitOnly:true}],
+    reach_amamiya:[{id:'Udwb4NLR7LM',start:148,end:232,title:'雨宮SP 鵺 · ニコナナ',hitOnly:true}]
+  });
+  const REACH_CLIP_KEY='garo12-reach-clips-v25';
+  const reachClips={};
+  function parseReachClip(line){
+    const [raw,a,b,...rest]=line.trim().split(/\s+/);
+    let id=raw;
+    if(!/^[A-Za-z0-9_-]{11}$/.test(id)){
+      try{const u=new URL(raw);if(u.protocol!=='https:')return null;
+        if(u.hostname==='youtu.be')id=u.pathname.split('/')[1];
+        else if(['youtube.com','www.youtube.com','m.youtube.com'].includes(u.hostname))id=u.searchParams.get('v')||(/^\/(?:shorts|embed)\//.test(u.pathname)?u.pathname.split('/')[2]:'');
+        else return null;
+      }catch(e){return null;}
+    }
+    const start=Number(a),end=Number(b);
+    if(rest.length||!a||!b||!(/^[A-Za-z0-9_-]{11}$/.test(id))||!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start||end-start>180||end>86400)return null;
+    return {id,start,end,title:'사용자 등록 SP 리치'};
+  }
+  try{const saved=JSON.parse(localStorage.getItem(REACH_CLIP_KEY)||'{}');
+    for(const key of REACH_KEYS)for(const outcome of ['symbol','miss','intro']){
+      const slot=key+':'+outcome;
+      if(key==='reach_full'&&outcome!=='symbol')continue;
+      if(Array.isArray(saved[slot]))reachClips[slot]=saved[slot].slice(0,12).map(v=>parseReachClip(v.id+' '+v.start+' '+v.end)).filter(Boolean);
+    }
+  }catch(e){}
   const youtubeHost=$('sceneYouTubeHost');
   const youtubeSource=$('sceneYouTubeOpen');
   const youtubeMuteButton=$('sceneYouTubeSound');
@@ -140,10 +170,17 @@
   function officialScene(key,outcome){
     if(!s.officialVideosEnabled)return null;
     const v=PUBLIC_YOUTUBE_SCENES[key];
+    if(REACH_KEYS.has(key)){
+      const kind=outcome==='miss'?'miss':outcome==='intro'?'intro':'symbol';
+      if(key==='reach_full'&&kind!=='symbol')return null;
+      const pool=[...(reachClips[key+':'+kind]||[])];
+      if(kind==='symbol'){if(v)pool.push(v);pool.push(...(REACH_ALTERNATES[key]||[]));}
+      if(kind==='symbol'||kind==='miss')pool.push(...(reachClips[key+':intro']||[]));
+      return pool.length?pool[Math.floor(Math.random()*pool.length)]:null;
+    }
     if(!v)return null;
     if(v.hitOnly && outcome==='miss')return null;
     if((key==='first_battle'||key==='extreme_mode')&&outcome==='loss')return null;
-    // Do not assign generic full-length LT montages to fail/1500 outcomes.
     return v;
   }
   function ensureYouTubeAPI(){
@@ -176,7 +213,7 @@
     youtubeMuteButton.textContent='🔊 소리 켜기';
     videoProg.style.width='0%';videoPush.hidden=true;
     return new Promise(resolve=>{
-      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false,lastTime=-1,lastProgress=Date.now(),mutedRetry=false,hasPlayed=false;
+      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false,reachCueFired=false,lastTime=-1,lastProgress=Date.now(),mutedRetry=false,hasPlayed=false;
       const retryMuted=()=>{if(done||hasPlayed||mutedRetry)return;mutedRetry=true;try{player.mute();player.playVideo();videoStatus.textContent='실기영상 · '+meta.title+' · 자동 소리 차단 (소리 켜기 가능)';youtubeMuteButton.textContent='🔊 소리 켜기';}catch(e){cleanup(false);}clearTimeout(startTimeout);startTimeout=setTimeout(()=>cleanup(false),7000);};
       const cleanup=success=>{
         if(done)return;done=true;
@@ -224,6 +261,7 @@
                     try{
                       const t=player.getCurrentTime();
                       if(t>=meta.end-.15){cleanup(true);return;}
+                      if(!preview&&!reachCueFired&&REACH_KEYS.has(key)&&t>=meta.start+(meta.end-meta.start)*.65){reachCueFired=true;vibrate(HAPTICS.strong);}
                       videoProg.style.width=Math.max(0,Math.min(100,100*(t-meta.start)/Math.max(1,meta.end-meta.start)))+'%';
                       if(Math.abs(t-lastTime)>.05||videoPushPending){lastTime=t;lastProgress=Date.now();}
                       if(Date.now()-lastProgress>15000)cleanup(false);
@@ -305,6 +343,7 @@
     if(importedVideoUrls[key])return '브라우저 등록 영상';
     if(localVideoUrls[key])return '연결된 영상 URL';
     if(window.GARO_VIDEO_MAP?.[key])return 'GitHub 연출 영상';
+    if(REACH_KEYS.has(key)){const hit=(reachClips[key+':symbol']||[]).length+(PUBLIC_YOUTUBE_SCENES[key]?1:0)+(REACH_ALTERNATES[key]||[]).length,miss=(reachClips[key+':miss']||[]).length,intro=(reachClips[key+':intro']||[]).length;if(hit||miss||intro)return '유튜브 · 당첨 '+hit+' / 실패 '+miss+' / 공통 '+intro;}
     if(officialScene(key))return '유튜브 실기영상 (외부 재생)';
     if(videoInlineDemo[key])return '내장 데모 영상';
     return '영상 없음 · 기존 이미지 컷신';
@@ -335,9 +374,12 @@
   // If loading fails or the browser rejects playback, use the image scene instead.
   async function playSceneVideo(key,{push=false,preview=false,outcome=null}={}){
     if(!s.videoEnabled||s.speed==='fast')return false;
-    const canUseOfficial=!importedVideoUrls[key]&&!localVideoUrls[key]&&!window.GARO_VIDEO_MAP?.[key];
+    // Untagged external SP clips may show a contradictory result. They remain
+    // available in preview, but live SP playback uses outcome-tagged clips.
+    const liveReach=REACH_KEYS.has(key)&&!preview;
+    const canUseOfficial=liveReach||(!importedVideoUrls[key]&&!localVideoUrls[key]&&!window.GARO_VIDEO_MAP?.[key]);
     const official=canUseOfficial?officialScene(key,outcome):null;
-    const src=official?'':sceneVideoSource(key);
+    const src=official?'':liveReach?(videoInlineDemo[key]||''):sceneVideoSource(key);
     if(!official&&!src)return false;
     // A win may show the same result card twice (judgement -> payout), but the
     // same clip should play only once within one draw. Next draws start fresh.
@@ -356,7 +398,7 @@
     videoElement.src=src;
     videoElement.load();
     return new Promise(resolve=>{
-      let finished=false,timeout=null,raf=0,pushStarted=false,lastTime=-1,lastProgress=Date.now();
+      let finished=false,timeout=null,raf=0,pushStarted=false,reachCueFired=false,lastTime=-1,lastProgress=Date.now();
       const cleanup=result=>{
         if(finished)return;
         finished=true;
@@ -388,6 +430,7 @@
         if(finished)return;
         const d=Number(videoElement.duration)||0;
         videoProg.style.width=d?Math.min(100,100*videoElement.currentTime/d).toFixed(1)+'%':'0%';
+        if(!preview&&!reachCueFired&&REACH_KEYS.has(key)&&d>0&&videoElement.currentTime>=d*.65){reachCueFired=true;vibrate(HAPTICS.strong);}
         gatePush();
         raf=requestAnimationFrame(tick);
       };
@@ -413,6 +456,43 @@
       });
     });
   }
+  function installReachClipControls(){
+    const dialog=$('videoDialog');if(!dialog||$('reachClipPanel'))return;
+    const panel=document.createElement('section');panel.id='reachClipPanel';panel.style.cssText='margin:12px 0;padding:12px;border:1px solid #bca46b66;border-radius:10px;display:grid;gap:8px;';
+    const heading=document.createElement('b');heading.textContent='SP 리치 영상 · 결과별 등록 (v2.5)';panel.append(heading);
+    const note=document.createElement('small');note.textContent='한 줄에 YouTube URL 또는 ID, 시작 초, 종료 초를 공백으로 입력 (최대 12개). 실제 결과와 일치하는 영상만 등록하세요. 공통은 당락이 나오기 전 구간만.';panel.append(note);
+    const type=document.createElement('select');type.id='reachClipOutcome';
+    for(const [v,t] of [['symbol','당첨 전용'],['miss','미당첨 전용'],['intro','공통 · 당락 전']]){const op=document.createElement('option');op.value=v;op.textContent=t;type.append(op);}panel.append(type);
+    const input=document.createElement('textarea');input.id='reachClipInput';input.rows=3;input.placeholder='YouTube URL 12 35';input.style.cssText='width:100%;box-sizing:border-box;';panel.append(input);
+    const status=document.createElement('small');status.id='reachClipStatus';panel.append(status);
+    function load(){
+      const key=$('videoSceneSelect').value;
+      panel.hidden=!REACH_KEYS.has(key);panel.style.display=panel.hidden?'none':'grid';
+      for(const op of type.options)op.disabled=key==='reach_full'&&op.value!=='symbol';
+      if(key==='reach_full')type.value='symbol';
+      input.value=(reachClips[key+':'+type.value]||[]).map(v=>v.id+' '+v.start+' '+v.end).join('\n');
+      status.textContent='등록 영상 '+(reachClips[key+':'+type.value]||[]).length+'개 · 기본 제공 영상은 별도 유지';
+    }
+    type.addEventListener('change',load);$('videoSceneSelect').addEventListener('change',load);
+    const save=document.createElement('button');save.type='button';save.textContent='SP 영상 목록 저장';save.addEventListener('click',()=>{
+      const key=$('videoSceneSelect').value,kind=type.value;
+      if(!REACH_KEYS.has(key)||(key==='reach_full'&&kind!=='symbol'))return;
+      const lines=input.value.split(/\n/).map(v=>v.trim()).filter(Boolean),clips=lines.map(parseReachClip);
+      if(lines.length>12||clips.some(v=>!v)){status.textContent='입력 오류 · URL/ID 시작 초 종료 초 · 최대 12개, 구간 최대 180초';return;}
+      reachClips[key+':'+kind]=clips;
+      try{localStorage.setItem(REACH_CLIP_KEY,JSON.stringify(reachClips));}catch(e){status.textContent='저장 실패 · 현재 탭에만 적용';return;}
+      load();refreshVideoDialog();toast('SP 영상 목록 저장');
+    });panel.append(save);
+    const test=document.createElement('button');test.type='button';test.textContent='선택한 결과 영상 테스트';test.addEventListener('click',async()=>{
+      if(s.busy){toast('플레이 종료 후 테스트하세요.');return;}
+      const key=$('videoSceneSelect').value,meta=officialScene(key,type.value);
+      if(!meta){status.textContent='해당 결과 영상 없음 또는 공개 실기영상 OFF';return;}
+      closeVideoDialog();showEventArt(key);
+      if(!await playOfficialYouTube(key,meta,{preview:true})){toast('재생 실패 · 영상 설정을 확인하세요.');await wait(1300);}
+      if(!s.busy)syncIdleEventArt();
+    });panel.append(test);
+    $('videoUrlInput').parentElement.insertAdjacentElement('afterend',panel);load();
+  }
   function refreshVideoDialog(){
     const key=$('videoSceneSelect').value;
     $('videoSlotStatus').textContent=`${labelScene(key)} · ${videoStatusLabel(key)}`;
@@ -422,7 +502,7 @@
     $('videoCount').textContent=`${EVENT_KEYS.filter(k=>importedVideoUrls[k]||localVideoUrls[k]||window.GARO_VIDEO_MAP?.[k]||officialScene(k)||videoInlineDemo[k]).length} / ${EVENT_KEYS.length} 연결`;
   }
   function openVideoDialog(){
-    refreshVideoDialog();
+    installReachClipControls();refreshVideoDialog();
     const d=$('videoDialog');if(d.showModal&&!d.open)d.showModal();else d.setAttribute('open','');
   }
   function closeVideoDialog(){
@@ -1313,10 +1393,10 @@
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
   // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
-  document.title=document.title.replace(/v2\.[23]\b/g,'v2.4');
+  document.title=document.title.replace(/v2\.[234]\b/g,'v2.5');
   const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
-    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[23]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[23]\b/g,'v2.4');
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[234]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[234]\b/g,'v2.5');
   }
   installVibrationControls();
   render();
