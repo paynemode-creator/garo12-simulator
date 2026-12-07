@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.8 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.9 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -39,7 +39,7 @@
     totalSpins:0,currentDry:0,totalHits:0,chargeHits:0,battleEntries:0,ltEntries:0,
     currentChain:0,bestChain:0,payout:0,spent:0,mode:'normal',labChain:false,
     speed:'1',rate:17,multiplier:1,sound:true,volume:.7,vibration:true,auto:false,busy:false,
-    custom:{read:'default',notice:'off',hold:'default',sword:false,flash:'default'},holds:[],autoHold:false,pendingTurn:null,archiveQueue:[],chainBalls:0,maxChainBalls:0,lastRush:null,detail:null,history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
+    custom:{read:'default',notice:'off',hold:'default',sword:false,flash:'default'},holds:[],autoHold:false,pendingTurn:null,archiveQueue:[],chainBalls:0,maxChainBalls:0,lastRush:null,detail:null,history:[],hallHits:null,hallSession:null,points:[{x:0,y:0}],lastPayout:0,testEvents:0,
     minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern',videoEnabled:true,officialVideosEnabled:true
   });
   const s = fresh();
@@ -60,6 +60,8 @@
   if(![1,2,5,10].includes(+s.multiplier)) s.multiplier=1;
   if(!['1','2','4','fast'].includes(String(s.speed))) s.speed='1';
   if(!Array.isArray(s.history)) s.history=[];
+  s.hallHits=Array.isArray(s.hallHits)?s.hallHits.slice(-1200):s.history.slice().reverse().filter(h=>['normal','charge','battle','lt'].includes(h.type));
+  s.hallSession=s.hallSession||('session-'+Date.now()+'-'+Math.random().toString(36).slice(2));
   if(!Array.isArray(s.points)) s.points=[{x:0,y:0}];
   if(s.points.length<1) s.points=[{x:0,y:0}];
   // Upgrade older saves using their available chart samples; do not reset saved earnings.
@@ -94,7 +96,7 @@
   // Temporary UI state only: a real draw/CHARGE ended autoplay and awaits a manual turn.
   let autoStoppedByHit=false;
   let autoStopReason='';
-  let chartRAF=0;
+  let chartRAF=0,hallDate='session',hallList=false,hallPage=0,hallArchive=[],hallZoom=false,hallChartCoords=[];
   const fmt = n => Math.round(n).toLocaleString('ko-KR');
   const randInt = (min,max) => Math.floor(Math.random()*(max-min+1))+min;
   const wait = time => new Promise(r=>setTimeout(r,time));
@@ -747,7 +749,7 @@
     }catch(e){return false;}
   };
   function queueArchive(event){
-    const row={...event,id:event.id||(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toString(36).slice(2))};
+    const row={session:s.hallSession,...event,id:event.id||(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toString(36).slice(2))};
     s.archiveQueue.push(row);return row;
   }
   function flushArchive(){
@@ -756,7 +758,7 @@
     try{
       const tx=archiveDb.transaction('events','readwrite');const store=tx.objectStore('events');
       for(const row of rows)store.put(row);
-      tx.oncomplete=()=>{archiveWriting=false;const ids=new Set(rows.map(x=>x.id));s.archiveQueue=s.archiveQueue.filter(x=>!ids.has(x.id));if(transactionBase)transactionBase.archiveQueue=transactionBase.archiveQueue.filter(x=>!ids.has(x.id));storage();};
+      tx.oncomplete=()=>{archiveWriting=false;const ids=new Set(rows.map(x=>x.id));s.archiveQueue=s.archiveQueue.filter(x=>!ids.has(x.id));mergeHallArchive(rows);if(transactionBase)transactionBase.archiveQueue=transactionBase.archiveQueue.filter(x=>!ids.has(x.id));storage();};
       tx.onerror=tx.onabort=()=>{archiveWriting=false;};
     }catch(e){archiveWriting=false;}
   }
@@ -767,7 +769,7 @@
       if(!window.indexedDB)return;
       const req=indexedDB.open('garo12-long-history',1);
       req.onupgradeneeded=()=>req.result.createObjectStore('events',{keyPath:'id'});
-      req.onsuccess=()=>{archiveDb=req.result;flushArchive();};
+      req.onsuccess=()=>{archiveDb=req.result;loadHallArchive();flushArchive();};
     }catch(e){}
   }
   function exportArchive(){
@@ -1028,7 +1030,7 @@
     toast('COMPLETE! MY 95,000발 달성 · 플레이 종료');
   }
   function addPoint(force=false){
-    const p={x:s.totalSpins,y:Math.round(s.payout-s.spent)};
+    const p={x:s.totalSpins,y:Math.round(s.payout-s.spent),time:Date.now()};
     if(force||s.totalSpins%4===0||s.points.length===1)s.points.push(p);
     if(s.points.length>240)s.points=[s.points[0],...s.points.filter((_,i)=>i%2===0).slice(-190)];
   }
@@ -1037,7 +1039,8 @@
     test=test||Number(s.multiplier)!==1;
     statGroup(test,batchActive).paid+=balls;
     if(test)s.testEvents++;
-    s.history.unshift(queueArchive({type,title,balls,test,spin:s.totalSpins,hitSpin:Math.max(0,Math.round(hitSpin)),time:Date.now(),mode:s.mode,net:Math.round(s.payout-s.spent)}));
+    const event=queueArchive({type,title,balls,test,spin:s.totalSpins,hitSpin:Math.max(0,Math.round(hitSpin)),time:Date.now(),mode:s.mode,net:Math.round(s.payout-s.spent)});
+    s.history.unshift(event);s.hallHits.push(event);if(s.hallHits.length>1200)s.hallHits=s.hallHits.slice(-1200);
     s.history=s.history.slice(0,70);
     addPoint(true);
   }
@@ -1097,34 +1100,34 @@
     renderHolds();drawChart();storage();
   }
   function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
   function drawChart(){
     cancelAnimationFrame(chartRAF);
     chartRAF=requestAnimationFrame(()=>{
-      const canvas=$el.chart;const area=canvas.getBoundingClientRect();
-      if(area.width<1||area.height<1)return;
-      const dpr=Math.min(window.devicePixelRatio||1,2),w=area.width,h=area.height;
-      canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
-      const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,w,h);
-      const series=s.points.length?s.points:[{x:0,y:0}];
-      let min=Math.min(0,...series.map(p=>p.y)),max=Math.max(0,...series.map(p=>p.y));
-      if(min===max){min-=500;max+=500;}
-      const margin=(max-min)*.14;min-=margin;max+=margin;
-      $el.chartMin.textContent=`MIN ${fmt(min)}`;$el.chartMax.textContent=`MAX ${fmt(max)}`;
-      const px=10,py=20,pw=w-20,ph=h-32;
-      ctx.strokeStyle='#ffffff11';ctx.lineWidth=1;
-      for(let i=0;i<=4;i++){const y=py+i*ph/4;ctx.beginPath();ctx.moveTo(px,y);ctx.lineTo(w-10,y);ctx.stroke();}
-      const coord=(p,i)=>({x:px+pw*(series.length<2?0:i/(series.length-1)),y:py+ph*(1-(p.y-min)/(max-min))});
-      const zero=py+ph*(1-(0-min)/(max-min));
-      ctx.setLineDash([3,4]);ctx.strokeStyle='#c4b19c5c';ctx.beginPath();ctx.moveTo(px,zero);ctx.lineTo(w-10,zero);ctx.stroke();ctx.setLineDash([]);
-      const gradient=ctx.createLinearGradient(0,py,0,h);
-      const net=s.payout-s.spent,plus=net>=0;
-      gradient.addColorStop(0,plus?'#63e8b64a':'#ff6c6a48');gradient.addColorStop(1,'#00000000');
-      ctx.beginPath();series.forEach((p,i)=>{let c=coord(p,i);if(i===0)ctx.moveTo(c.x,c.y);else ctx.lineTo(c.x,c.y)});
-      const last=coord(series[series.length-1],series.length-1);
-      ctx.lineTo(last.x,h-10);ctx.lineTo(px,h-10);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
-      ctx.beginPath();series.forEach((p,i)=>{let c=coord(p,i);if(i===0)ctx.moveTo(c.x,c.y);else ctx.lineTo(c.x,c.y)});
-      ctx.strokeStyle=plus?'#6af4b9':'#ff7176';ctx.lineWidth=2.6;ctx.lineJoin='round';ctx.stroke();
-      ctx.beginPath();ctx.arc(last.x,last.y,3.6,0,2*Math.PI);ctx.fillStyle=plus?'#8bffca':'#ff8589';ctx.fill();
+      const canvas=$el.chart,area=canvas.getBoundingClientRect();if(area.width<1||area.height<1)return;
+      const dpr=Math.min(window.devicePixelRatio||1,2),w=area.width,h=area.height;canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
+      const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.fillStyle='#050505';ctx.fillRect(0,0,w,h);
+      let series=hallDate==='session'?[...s.points.map(p=>({x:p.x,y:p.y,spin:p.x,time:p.time})),{x:s.totalSpins,spin:s.totalSpins,y:Math.round(s.payout-s.spent),time:Date.now()}]:archivedHallRows().filter(p=>Number.isFinite(p.net)&&['turn','batch_turn','normal','charge','lt','battle'].includes(p.type)).map(p=>({x:p.time,y:p.net,spin:p.spin,time:p.time,session:p.session}));
+      series=series.filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+      if(!series.length){hallChartCoords=[];ctx.fillStyle='#999';ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText('저장된 수지 기록 없음',w/2,h/2);const info=$('v29ChartInfo');if(info)info.textContent='이 날짜의 수지 기록이 없습니다.';return;}
+      const xmax=Math.max(...series.map(p=>p.x)),xmin=hallDate==='session'?(hallZoom?Math.max(0,xmax-500):0):(hallZoom?Math.max(series[0].x,xmax-7200000):series[0].x);
+      if(hallZoom)series=series.filter(p=>p.x>=xmin);
+      const ys=series.map(p=>p.y),low=Math.min(0,...ys),high=Math.max(0,...ys),raw=Math.max(1000,(high-low)/4);
+      const pow=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].map(n=>n*pow).find(v=>v>=raw)||raw;
+      let min=Math.floor(low/step)*step,max=Math.ceil(high/step)*step;if(min===max){min-=step;max+=step;}
+      $el.chartMin.textContent='MIN '+fmt(min);$el.chartMax.textContent='MAX '+fmt(max);
+      const px=54,py=13,pw=Math.max(10,w-px-9),ph=Math.max(10,h-py-26),range=Math.max(1,xmax-xmin);
+      const coord=p=>({cx:px+pw*(p.x-xmin)/range,cy:py+ph*(1-(p.y-min)/(max-min))});
+      ctx.font='10px sans-serif';ctx.lineWidth=.8;ctx.textAlign='right';
+      for(let n=min;n<=max+step*.1;n+=step){const y=py+ph*(1-(n-min)/(max-min));ctx.strokeStyle=n===0?'#b83b39':'#464646';ctx.setLineDash(n===0?[]:[3,3]);ctx.beginPath();ctx.moveTo(px,y);ctx.lineTo(px+pw,y);ctx.stroke();ctx.fillStyle=n===0?'#ddd':'#00dba0';ctx.fillText(fmt(n),px-4,y+3);}
+      ctx.setLineDash([]);ctx.strokeStyle='#777';ctx.strokeRect(px,py,pw,ph);
+      ctx.fillStyle='#aaa';for(let i=0;i<=4;i++){const x=xmin+range*i/4;ctx.textAlign=i===0?'left':i===4?'right':'center';ctx.fillText(hallDate==='session'?fmt(Math.round(x))+'G':new Date(x).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),px+pw*i/4,py+ph+16);}
+      const parts=[];let part=[];for(const p of series){const last=part.at(-1);if(last&&hallDate!=='session'&&((last.session&&p.session&&last.session!==p.session)||p.spin<last.spin)){parts.push(part);part=[];}part.push(p);}if(part.length)parts.push(part);
+      const grad=ctx.createLinearGradient(0,py,0,py+ph);grad.addColorStop(0,'#b0b0b0a8');grad.addColorStop(1,'#3b3b3b38');
+      ctx.save();ctx.beginPath();ctx.rect(px,py,pw,ph);ctx.clip();
+      for(const p of parts){const pts=p.map(coord);ctx.beginPath();pts.forEach((v,i)=>i?ctx.lineTo(v.cx,v.cy):ctx.moveTo(v.cx,v.cy));ctx.lineTo(pts.at(-1).cx,py+ph);ctx.lineTo(pts[0].cx,py+ph);ctx.closePath();ctx.fillStyle=grad;ctx.fill();ctx.beginPath();pts.forEach((v,i)=>i?ctx.lineTo(v.cx,v.cy):ctx.moveTo(v.cx,v.cy));ctx.strokeStyle='#eee';ctx.lineWidth=1.3;ctx.stroke();}
+      const last=coord(series.at(-1));ctx.fillStyle='#e7e7e7';ctx.beginPath();ctx.arc(last.cx,last.cy,3,0,Math.PI*2);ctx.fill();ctx.restore();
+      hallChartCoords=series.map(p=>({...p,...coord(p)}));const info=$('v29ChartInfo');if(info)info.textContent=(hallDate==='session'?'현재 누적 회전수 기준':'선택일의 저장 시점 차구슬 · 세션 기준')+' · 그래프 터치로 수치 확인';
     });
   }
   function clearShow(){
@@ -1245,7 +1248,7 @@
       addPoint();return;
     }
     const hitSpin=s.currentDry;
-    s.currentDry=0;
+    addPoint(true);s.currentDry=0;
     if(roll==='charge'){
       s.chargeHits++;s.currentChain=0;s.payout+=300;s.totalHits++;
       record('charge','GARO CHARGE · 2R',300,test,hitSpin);
@@ -1365,53 +1368,119 @@
     let promptEvent=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptEvent=e;});
     b.addEventListener('click',async()=>{if(promptEvent){try{await promptEvent.prompt();await promptEvent.userChoice;}catch(e){}promptEvent=null;}else toast('브라우저 메뉴 → 홈 화면에 추가 또는 앱 설치');});
   }
+
+  function hallDay(t){
+    const d=new Date(t);if(!Number.isFinite(d.getTime()))return '';
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  }
+  function mergeHallArchive(rows){
+    const all=new Map(hallArchive.map(h=>[h.id,h]));
+    for(const h of rows)if(h.id)all.set(h.id,h);
+    hallArchive=[...all.values()];refreshHallDates();if(hallDate!=='session'){updateHallHistory();drawChart();}
+  }
+  function loadHallArchive(){
+    if(!archiveDb)return;
+    try{const q=archiveDb.transaction('events','readonly').objectStore('events').getAll();q.onsuccess=()=>mergeHallArchive(q.result);}catch(e){}
+  }
+  function archivedHallRows(){
+    const all=new Map();
+    for(const h of [...hallArchive,...s.archiveQueue,...s.hallHits])all.set(h.id||[h.type,h.time,h.spin,h.balls,h.title].join('|'),h);
+    return [...all.values()].filter(h=>hallDay(h.time)===hallDate).sort((a,b)=>a.time-b.time||a.spin-b.spin||((a.hitSpin>0?-1:0)-(b.hitSpin>0?-1:0)));
+  }
+  function refreshHallDates(){
+    const sel=$('v29Date');if(!sel)return;
+    const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
+    const dates=new Set([hallDay(Date.now()),hallDay(yesterday.getTime()),...hallArchive.map(h=>hallDay(h.time)),...s.hallHits.map(h=>hallDay(h.time))]);
+    const options=[['session','현재 플레이 전체'],...[...dates].filter(Boolean).sort().reverse().map(d=>[d,d.replaceAll('-','/')+(d===hallDay(Date.now())?' · 당일':d===hallDay(yesterday.getTime())?' · 전일':'')])];
+    const key=options.map(o=>o[0]).join('|');if(sel.dataset.key===key){sel.value=hallDate;return;}
+    sel.replaceChildren();for(const [v,label] of options){const o=document.createElement('option');o.value=v;o.textContent=label;sel.append(o);}sel.dataset.key=key;sel.value=hallDate;
+  }
+  function groupHallHits(events){
+    const out=[];let last=null;
+    for(const h of events){
+      if(!['normal','charge','battle','lt'].includes(h.type)||!(h.balls>0))continue;
+      const initial=h.type==='normal'||h.type==='charge';
+      const same=last&&last.spin===h.spin&&(!last.session||!h.session||last.session===h.session)&&last.kind!=='charge';
+      if(initial||!same){
+        last={kind:initial?h.type:'unknown',spin:h.spin,g:initial&&Number.isFinite(h.hitSpin)&&h.hitSpin>0?h.hitSpin:null,chain:0,balls:0,time:h.time,session:h.session,test:false};out.push(last);
+      }
+      last.chain+=h.balls===300?1:Math.max(1,Math.round(h.balls/1500));last.balls+=h.balls;last.test=last.test||!!h.test;
+    }
+    return out;
+  }
+  function hallBlocks(g){return Number.isFinite(g)?Math.max(0,Math.floor(g/100)):0;}
+  function digitalNumber(value,color){
+    const digits={'0':[0,1,2,3,4,5],'1':[1,2],'2':[0,1,6,4,3],'3':[0,1,6,2,3],'4':[5,6,1,2],'5':[0,5,6,2,3],'6':[0,5,6,4,2,3],'7':[0,1,2],'8':[0,1,2,3,4,5,6],'9':[0,1,2,3,5,6]};
+    const paths=['5,2 22,2 25,5 22,8 5,8 2,5','23,9 26,6 29,9 29,23 26,26 23,23','23,31 26,28 29,31 29,45 26,48 23,45','5,47 22,47 25,50 22,53 5,53 2,50','1,31 4,28 7,31 7,45 4,48 1,45','1,9 4,6 7,9 7,23 4,26 1,23','5,25 22,25 25,28 22,31 5,31 2,28'];
+    const text=String(value),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('viewBox','0 0 '+Math.max(30,text.length*33)+' 56');svg.setAttribute('role','img');svg.setAttribute('aria-label',text);svg.style.cssText='display:block;width:100%;max-width:'+Math.max(48,text.length*35)+'px;height:clamp(34px,7vw,66px);margin-left:auto';
+    [...text].forEach((c,i)=>{
+      const g=document.createElementNS(ns,'g');g.setAttribute('transform','translate('+i*33+' 0)');
+      if(digits[c])for(let j=0;j<7;j++){const p=document.createElementNS(ns,'polygon');p.setAttribute('points',paths[j]);p.setAttribute('fill',digits[c].includes(j)?color:'#212121');g.append(p);}
+      else{const t=document.createElementNS(ns,'text');t.setAttribute('x','14');t.setAttribute('y','49');t.setAttribute('fill',color);t.setAttribute('font-size','40');t.setAttribute('text-anchor','middle');t.textContent=c;g.append(t);}
+      svg.append(g);
+    });return svg;
+  }
   function installCounter(row){
     const panel=document.createElement('section');panel.id='v27Counter';
-    panel.style.cssText='margin:8px 0;padding:10px;border:1px solid #846b3d;border-radius:10px;background:#111218;color:#f4e4b7;font-variant-numeric:tabular-nums';
-    panel.innerHTML='<small style="letter-spacing:2px">GARO XII · DATA COUNTER</small><div id="v27CounterGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px"></div>';
-    const section=document.createElement('div');section.style.cssText='margin-top:10px;border-top:1px solid #494043;padding-top:9px';
-    const heading=document.createElement('div');heading.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap';
-    const label=document.createElement('small');label.textContent='総回転履歴 · 100G / 1칸';label.style.color='#d0b777';
-    const count=document.createElement('b');count.id='v28SpinCount';count.style.cssText='font-size:13px;color:#ffe3a0';heading.append(label,count);
-    const blocks=document.createElement('div');blocks.id='v28SpinBlocks';blocks.setAttribute('role','img');blocks.style.cssText='display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:5px;max-height:220px;overflow-y:auto;margin:8px 0;padding:2px;align-content:start;scrollbar-width:thin';
-    const footer=document.createElement('small');footer.id='v28SpinRemainder';footer.style.cssText='display:block;color:#aaa5a0;font-size:11px';
-    section.append(heading,blocks,footer);panel.append(section);
-    row.insertAdjacentElement('afterend',panel);updateCounter();
+    panel.style.cssText='margin:8px 0;padding:8px;border:1px solid #686868;border-radius:5px;background:#050505;color:#eee;font-variant-numeric:tabular-nums';
+    const stamp=document.createElement('div');stamp.id='v29Stamp';stamp.style.cssText='font-size:11px;text-align:center;margin:4px';
+    const grid=document.createElement('div');grid.id='v27CounterGrid';grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:#666;border:1px solid #666';
+    const heading=document.createElement('div');heading.textContent='当り履歴';heading.className='v29-header';
+    const tools=document.createElement('div');tools.style.cssText='display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:8px 0';
+    const date=document.createElement('select');date.id='v29Date';date.style.cssText='min-width:0;max-width:100%;background:#151515;color:#eee;padding:6px';tools.append(date);
+    const make=(id,label,fn)=>{const b=document.createElement('button');b.type='button';b.id=id;b.className='v29-button';b.textContent=label;b.onclick=fn;return b;};
+    const prev=make('v29Prev','‹',()=>{hallPage++;updateHallHistory();});const next=make('v29Next','›',()=>{hallPage=Math.max(0,hallPage-1);updateHallHistory();});tools.append(prev,next);
+    const graph=document.createElement('div');graph.id='v29History';graph.style.cssText='min-height:150px;overflow-x:auto';
+    const detail=document.createElement('div');detail.id='v29Detail';detail.style.cssText='min-height:18px;color:#bcbcbc;font-size:11px;padding:4px';
+    const buttons=document.createElement('div');buttons.style.cssText='display:flex;gap:3px';
+    buttons.append(make('v29Graph','グラフ表示',()=>{hallList=false;updateHallHistory();}),make('v29List','一覧表示',()=>{hallList=true;updateHallHistory();}));
+    panel.append(stamp,grid,heading,tools,graph,detail,buttons);row.insertAdjacentElement('afterend',panel);
+    const style=document.createElement('style');style.textContent='.v29-header{margin-top:8px;background:linear-gradient(#999,#777 50%,#252525);border:1px solid #888;border-radius:4px;padding:5px;text-align:center;font-weight:bold;color:#f0f0f0;letter-spacing:.06em}.v29-button{flex:1;padding:7px;background:linear-gradient(#777,#292929);color:#eee;border:1px solid #777;border-radius:3px;cursor:pointer;font-size:12px}.v29-button:disabled{opacity:.4}.v29-button.active{background:#008a68;border-color:#16c9a2}.v29-col{padding:0;background:transparent;border:0;color:#eee;min-width:0;font-variant-numeric:tabular-nums;cursor:pointer}.v29-col:focus-visible{outline:2px solid #ffe18c}';document.head.append(style);
+    date.onchange=()=>{hallDate=date.value;hallPage=0;hallZoom=false;$('v29ChartZoom').textContent='확대';updateHallHistory();drawChart();if(hallDate!=='session')loadHallArchive();};
+    installSlumpControls();refreshHallDates();updateCounter();
   }
   function updateCounter(){
     const grid=$('v27CounterGrid');if(!grid)return;
+    $('v29Stamp').textContent='更新日時：'+new Date().toLocaleString('ja-JP',{hour12:false});
     const initial=Object.values(s.detail).filter(d=>d&&typeof d==='object').reduce((n,d)=>n+(d.symbol||0)+(d.charge||0),0);
-    const cells=[['現在スタート',s.currentDry],['大当り',s.totalHits],['初当り (v2.6~)',initial],['総回転',s.totalSpins],['最大連チャン',s.bestChain],['最大連続出玉 (v2.7~)',s.maxChainBalls]];
+    const cells=[['大当り',String(s.totalHits),'#ff4714'],['大当り確率',s.totalHits?'1/'+(s.totalSpins/s.totalHits).toFixed(1):'—','#ff4714'],['スタート',String(s.currentDry),'#4af7a0'],['総回転数',String(s.totalSpins),'#4af7a0'],['初当り (v2.6~)',String(initial),'#dedede'],['最大連チャン',String(s.bestChain),'#dedede']];
     grid.replaceChildren();
-    for(const [label,val] of cells){const cell=document.createElement('div');cell.style.cssText='padding:6px;background:#08090e;border-radius:5px;min-width:0';const name=document.createElement('small');name.style.cssText='display:block;font-size:10px;color:#d0b777';name.textContent=label;const number=document.createElement('b');number.style.cssText='font-size:clamp(15px,4vw,24px);color:#f8e4b1';number.textContent=fmt(val);cell.append(name,number);grid.append(cell);}
-    updateSpinBlocks();
+    for(const [label,val,color] of cells){const c=document.createElement('div');c.style.cssText='padding:7px;background:#050505;min-width:0';const name=document.createElement('small');name.textContent=label;name.style.cssText='font-size:11px;display:block;color:#eee';c.append(name,digitalNumber(val,color));grid.append(c);}
+    refreshHallDates();updateHallHistory();
   }
-  function totalSpinBlocks(total){
-    const g=Math.max(0,Math.floor(Number(total)||0));
-    return {g,complete:Math.floor(g/100),remainder:g%100};
+  function updateHallHistory(){
+    const root=$('v29History');if(!root)return;
+    const groups=groupHallHits(hallDate==='session'?s.hallHits:archivedHallRows());
+    if(hallDate==='session')groups.push({kind:'current',g:s.currentDry,chain:s.mode==='normal'?0:s.currentChain,balls:s.mode==='normal'?0:s.chainBalls,spin:s.totalSpins,time:Date.now()});
+    const size=10,pages=Math.max(1,Math.ceil(groups.length/size));hallPage=Math.min(hallPage,pages-1);
+    const end=Math.max(0,groups.length-hallPage*size),shown=groups.slice(Math.max(0,end-size),end);
+    $('v29Prev').disabled=hallPage>=pages-1;$('v29Next').disabled=hallPage===0;$('v29Graph').classList.toggle('active',!hallList);$('v29List').classList.toggle('active',hallList);
+    const note=$('v29Detail');note.textContent=shown.length?'100G / 1칸 · 1000G 이상은 상단 초과 표시 · 과거 녹색 / 현재 금색':'저장된 당첨 이력이 없습니다.';
+    root.replaceChildren();if(!shown.length)return;
+    if(hallList){
+      const table=document.createElement('table');table.style.cssText='width:100%;border-collapse:collapse;font-size:12px;text-align:center';const head=document.createElement('tr');
+      for(const label of ['구분','당첨G','연속','출옥']){const th=document.createElement('th');th.textContent=label;head.append(th);}table.append(head);
+      for(const h of shown){const tr=document.createElement('tr');tr.style.borderTop='1px solid #333';for(const v of [h.kind==='current'?'현재':h.kind==='charge'?'CHARGE':h.kind==='unknown'?'이전 일부':'도안'+(h.test?' TEST':''),h.g==null?'—':fmt(h.g),fmt(h.chain),fmt(h.balls)+'발']){const td=document.createElement('td');td.style.padding='7px 2px';td.textContent=v;tr.append(td);}table.append(tr);}root.append(table);return;
+    }
+    const plot=document.createElement('div');plot.style.cssText='display:grid;grid-template-columns:22px repeat(10,minmax(23px,1fr));gap:3px;min-width:282px;align-items:end';
+    const axis=document.createElement('div');axis.style.cssText='display:grid;grid-template-rows:repeat(10,12px) 20px 17px;gap:3px;text-align:right;font-size:9px;color:#aaa';for(let n=10;n>=1;n--){const v=document.createElement('span');v.textContent=n;axis.append(v);}for(const t of ['連続','G数']){const v=document.createElement('span');v.textContent=t;axis.append(v);}plot.append(axis);
+    for(let i=0;i<10;i++){
+      const h=shown[i],col=document.createElement('button');col.type='button';col.className='v29-col';col.style.cssText='display:grid;grid-template-rows:repeat(10,12px) 20px 17px;gap:3px;text-align:center;position:relative';
+      const n=hallBlocks(h?.g);for(let j=10;j>=1;j--){const b=document.createElement('span');b.style.cssText='display:block;border-radius:0;background:'+(h&&j<=n?(h.kind==='current'?'#e4b34a':h.kind==='charge'?'#6abafc':'#00e9a1'):'#292929');if(j===10&&n>10){b.textContent='+'+(n-10);b.style.cssText+=';font-size:8px;line-height:12px;color:#080808;font-weight:bold';}col.append(b);}
+      const count=document.createElement('b');count.style.cssText='font-size:12px;align-self:center;color:'+(h?.kind==='current'?'#e4b34a':'#eee');count.textContent=h?h.kind==='current'?'現在':String(h.chain):'';
+      const g=document.createElement('small');g.style.cssText='font-size:10px;align-self:center;white-space:nowrap;color:'+(h?.kind==='current'?'#e4b34a':h?.kind==='charge'?'#6abafc':'#ddd');g.textContent=h?(h.g==null?'—':fmt(h.g)):'';
+      col.append(count,g);col.disabled=!h;if(h){col.title=(h.kind==='current'?'현재':h.kind==='charge'?'CHARGE':'당첨')+' '+(h.g==null?'G 미확인':fmt(h.g)+'G')+' · 연속 '+h.chain;col.onclick=()=>{note.textContent=col.title+' · '+fmt(h.balls)+'발'+(h.test?' · TEST':'');};}plot.append(col);
+    }root.append(plot);
   }
-  function updateSpinBlocks(){
-    const blocks=$('v28SpinBlocks');if(!blocks)return;
-    const {g,complete,remainder}=totalSpinBlocks(s.totalSpins);
-    $('v28SpinCount').textContent=fmt(g)+' G · '+fmt(complete)+'칸';
-    $('v28SpinRemainder').textContent=fmt(remainder)+'/100G · 다음 칸까지 '+(100-remainder)+'G · 당첨 시에도 누적 유지';
-    blocks.setAttribute('aria-label','총 '+g+'회전, 완성 '+complete+'칸, 다음 칸 '+remainder+'회전');
-    if(Number(blocks.dataset.count)===complete)return;
-    const previous=Number(blocks.dataset.count)||0;
-    blocks.dataset.count=String(complete);
-    const frag=document.createDocumentFragment();
-    if(!complete){
-      const empty=document.createElement('span');empty.style.cssText='grid-column:1/-1;padding:7px 2px;color:#96939a;font-size:11px';empty.textContent='100G부터 첫 번째 칸이 표시됩니다.';frag.append(empty);
-    }
-    // Limit DOM size for unusually long sessions; the exact total remains visible.
-    const start=Math.max(0,complete-1000);
-    if(start){const note=document.createElement('small');note.style.cssText='grid-column:1/-1;color:#aaa5a0';note.textContent='이전 '+fmt(start)+'칸 · 최근 1,000칸 표시';frag.append(note);}
-    for(let i=start;i<complete;i++){
-      const cell=document.createElement('span');cell.setAttribute('aria-hidden','true');
-      cell.title=fmt((i+1)*100)+'G';cell.style.cssText='height:clamp(13px,3vw,22px);border-radius:2px;background:'+(i===complete-1?'#dfad4d':'#b73737')+';border:1px solid #ffffff12;box-sizing:border-box';
-      frag.append(cell);
-    }
-    blocks.replaceChildren(frag);if(complete>previous)blocks.scrollTop=blocks.scrollHeight;
+  function installSlumpControls(){
+    const canvas=$el.chart;canvas.style.background='#050505';canvas.style.minHeight='220px';canvas.style.touchAction='pan-y';
+    const bar=document.createElement('div');bar.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:6px;margin:7px 0';
+    const title=document.createElement('strong');title.textContent='スランプグラフ';title.style.color='#ddd';
+    const zoom=document.createElement('button');zoom.id='v29ChartZoom';zoom.type='button';zoom.className='v29-button';zoom.style.flex='0 0 auto';zoom.textContent='확대';zoom.onclick=()=>{hallZoom=!hallZoom;zoom.textContent=hallZoom?'전체':'확대';drawChart();};
+    bar.append(title,zoom);canvas.insertAdjacentElement('beforebegin',bar);
+    const info=document.createElement('div');info.id='v29ChartInfo';info.style.cssText='font-size:11px;color:#b5b5b5;min-height:18px;padding:4px 0';canvas.insertAdjacentElement('afterend',info);
+    canvas.addEventListener('pointerdown',e=>{const a=canvas.getBoundingClientRect(),x=e.clientX-a.left,y=e.clientY-a.top;if(!hallChartCoords.length)return;const p=hallChartCoords.reduce((best,q)=>Math.hypot(q.cx-x,q.cy-y)<Math.hypot(best.cx-x,best.cy-y)?q:best);info.textContent=(hallDate==='session'?fmt(p.spin)+'G':new Date(p.time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}))+' · 차구슬 '+(p.y>0?'+':'')+fmt(p.y)+'발';});
   }
   async function showRoundDisplay(amount){
     if(recovering||s.speed==='fast')return;
@@ -1567,6 +1636,7 @@
       processed=i;
       s.totalSpins++;s.currentDry++;s.spent+=250/s.rate;updateMinNet();
       const roll=normalRoll(false);countSpin(batch,roll);const beforeSpinPayout=s.payout;
+      if(roll!=='miss')addPoint(true);
       if(roll==='charge'){
         const hitSpin=s.currentDry;s.currentDry=0;s.payout+=300;s.chargeHits++;s.totalHits++;s.lastPayout=300;
         record('charge','GARO CHARGE · 2R',300,false,hitSpin);
@@ -1618,7 +1688,7 @@
     if(s.busy||s.pendingTurn){toast('연출 및 복구 종료 후 초기화할 수 있습니다.');return;}
     if(!confirm('현재 회전 기록·출구슬·수지 그래프를 초기화할까요? 장기 보관 이력은 유지됩니다.'))return;
     const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats(),autoHold:false,archiveQueue:s.archiveQueue};
-    Object.assign(s,fresh(),settings);clearTimeout(autoTimer);autoTimer=null;
+    Object.assign(s,fresh(),settings);s.hallHits=[];s.hallSession='session-'+Date.now()+'-'+Math.random().toString(36).slice(2);hallDate='session';hallPage=0;hallZoom=false;clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
     setInfo('중앙 버튼 또는 SPACE로 시작','READY TO SPIN');
@@ -1693,10 +1763,10 @@
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
   // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
-  document.title=document.title.replace(/v2\.[234567]\b/g,'v2.8');
+  document.title=document.title.replace(/v2\.[2345678]\b/g,'v2.9');
   const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
-    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[234567]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[234567]\b/g,'v2.8');
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[2345678]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[2345678]\b/g,'v2.9');
   }
   installVibrationControls();
   installV26();
