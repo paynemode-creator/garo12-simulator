@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.6 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.7 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -39,7 +39,7 @@
     totalSpins:0,currentDry:0,totalHits:0,chargeHits:0,battleEntries:0,ltEntries:0,
     currentChain:0,bestChain:0,payout:0,spent:0,mode:'normal',labChain:false,
     speed:'1',rate:17,multiplier:1,sound:true,volume:.7,vibration:true,auto:false,busy:false,
-    custom:{read:'default',notice:'off',hold:'default',sword:false,flash:'default'},holds:[],detail:null,history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
+    custom:{read:'default',notice:'off',hold:'default',sword:false,flash:'default'},holds:[],autoHold:false,pendingTurn:null,archiveQueue:[],chainBalls:0,maxChainBalls:0,lastRush:null,detail:null,history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
     minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern',videoEnabled:true,officialVideosEnabled:true
   });
   const s = fresh();
@@ -85,7 +85,9 @@
   const blankDetail=()=>({normal:0,symbol:0,charge:0,firstTry:0,firstWin:0,extTry:0,extWin:0,ltTry:0,ltKeep:0,lt7500:0,paid:0,spent:0,reach:{},cue:{},bins:{}});
   const blankStats=()=>({since:new Date().toISOString(),live:blankDetail(),batch:blankDetail(),test:blankDetail()});
   if(!s.detail?.live||!s.detail?.batch||!s.detail?.test)s.detail=blankStats();
-  let batchActive=false;
+  s.archiveQueue=Array.isArray(s.archiveQueue)?s.archiveQueue:[];
+  s.autoHold=s.autoHold===true;
+  let transactionBase=null,turnPlan=null,recovering=false,batchActive=false,archiveDb=null,archiveWriting=false;
   s.auto=false;s.busy=false;
   let interval=null,autoTimer=null,toastTimer=null,audioCtx=null;
   // Temporary UI state only: a real draw/CHARGE ended autoplay and awaits a manual turn.
@@ -95,7 +97,7 @@
   const fmt = n => Math.round(n).toLocaleString('ko-KR');
   const randInt = (min,max) => Math.floor(Math.random()*(max-min+1))+min;
   const wait = time => new Promise(r=>setTimeout(r,time));
-  const tempo = ms => s.speed==='fast' ? Math.max(14,Math.min(35,ms/40)) : ms/Number(s.speed);
+  const tempo = ms => recovering||s.speed==='fast' ? Math.max(14,Math.min(35,ms/40)) : ms/Number(s.speed);
 
 
   const pick = arr => arr[randInt(0,arr.length-1)];
@@ -176,7 +178,7 @@
   const youtubeHost=$('sceneYouTubeHost');
   const youtubeSource=$('sceneYouTubeOpen');
   const youtubeMuteButton=$('sceneYouTubeSound');
-  let youtubePlayer=null, youtubeAPIPromise=null, youtubeUnavailable=false;
+  let youtubePlayer=null, youtubeAPIPromise=null, youtubeRetryAt=0;
   function syncVideoSound(){
     videoElement.volume=s.volume;videoElement.muted=!s.sound;
     try{if(youtubePlayer){youtubePlayer.setVolume(Math.round(s.volume*100));if(s.sound)youtubePlayer.unMute();else youtubePlayer.mute();youtubeMuteButton.hidden=!s.sound;youtubeMuteButton.textContent=youtubePlayer.isMuted()?'🔊 소리 켜기':'🔇 음소거';}}catch(e){}
@@ -203,21 +205,20 @@
     return v;
   }
   function ensureYouTubeAPI(){
-    if(youtubeUnavailable)return Promise.resolve(null);
     if(window.YT && typeof window.YT.Player==='function')return Promise.resolve(window.YT);
+    if(Date.now()<youtubeRetryAt)return Promise.resolve(null);
     if(youtubeAPIPromise)return youtubeAPIPromise;
     youtubeAPIPromise=new Promise(resolve=>{
       let settled=false;
-      const done=v=>{if(settled)return;settled=true;resolve(v);};
+      let timer=null;
+      const done=v=>{if(settled)return;settled=true;clearTimeout(timer);if(!v)script.remove();if(window.onYouTubeIframeAPIReady===ready)window.onYouTubeIframeAPIReady=previous;resolve(v);};
       const previous=window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady=()=>{
-        try{if(typeof previous==='function')previous();}catch(e){}
-        done(window.YT?.Player?window.YT:null);
-      };
+      const ready=()=>{try{if(typeof previous==='function')previous();}catch(e){}done(window.YT?.Player?window.YT:null);};
+      window.onYouTubeIframeAPIReady=ready;
       const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';
       script.async=true;script.onerror=()=>done(null);document.head.appendChild(script);
-      setTimeout(()=>done(window.YT?.Player?window.YT:null),8500);
-    }).then(yt=>{if(!yt){youtubeAPIPromise=null;youtubeUnavailable=true;}return yt;});
+      timer=setTimeout(()=>done(window.YT?.Player?window.YT:null),8500);
+    }).then(yt=>{if(!yt){youtubeAPIPromise=null;youtubeRetryAt=Date.now()+20000;}return yt;});
     return youtubeAPIPromise;
   }
   async function playOfficialYouTube(key,meta,{preview=false,push=false}={}){
@@ -393,7 +394,7 @@
   // If a clip exists, play it all the way through unless the user chooses SKIP.
   // If loading fails or the browser rejects playback, use the image scene instead.
   async function playSceneVideo(key,{push=false,preview=false,outcome=null}={}){
-    if(!s.videoEnabled||s.speed==='fast')return false;
+    if(recovering||!s.videoEnabled||s.speed==='fast')return false;
     // Untagged external SP clips may show a contradictory result. They remain
     // available in preview, but live SP playback uses outcome-tagged clips.
     const liveReach=RESULT_VIDEO_KEYS.has(key)&&!preview;
@@ -734,8 +735,47 @@
     hideEventArt(true);
   }
   const storage = () => {
-    try {const obj={...s,busy:false,auto:false,points:s.points.slice(-220),history:s.history.slice(0,70)};localStorage.setItem(KEY,JSON.stringify(obj));}catch(e){}
+    try {
+      const source=transactionBase||s;
+      const obj={...source,busy:false,auto:false,points:source.points.slice(-220),history:source.history.slice(0,70)};
+      if(transactionBase){obj.pendingTurn=turnPlan;for(const k of ['sound','volume','vibration','videoEnabled','officialVideosEnabled','custom','speed','autoHold'])obj[k]=s[k];}
+      localStorage.setItem(KEY,JSON.stringify(obj));return true;
+    }catch(e){return false;}
   };
+  function queueArchive(event){
+    const row={...event,id:event.id||(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toString(36).slice(2))};
+    s.archiveQueue.push(row);return row;
+  }
+  function flushArchive(){
+    if(!archiveDb||archiveWriting||transactionBase||!s.archiveQueue.length)return;
+    const rows=s.archiveQueue.slice();archiveWriting=true;
+    try{
+      const tx=archiveDb.transaction('events','readwrite');const store=tx.objectStore('events');
+      for(const row of rows)store.put(row);
+      tx.oncomplete=()=>{archiveWriting=false;const ids=new Set(rows.map(x=>x.id));s.archiveQueue=s.archiveQueue.filter(x=>!ids.has(x.id));if(transactionBase)transactionBase.archiveQueue=transactionBase.archiveQueue.filter(x=>!ids.has(x.id));storage();};
+      tx.onerror=tx.onabort=()=>{archiveWriting=false;};
+    }catch(e){archiveWriting=false;}
+  }
+  function initArchive(){
+    try{
+      for(let i=0;i<s.history.length;i++){const h=s.history[i];if(!h.id){h.id='legacy-'+h.time+'-'+h.spin+'-'+i;queueArchive(h);}}
+      storage();
+      if(!window.indexedDB)return;
+      const req=indexedDB.open('garo12-long-history',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore('events',{keyPath:'id'});
+      req.onsuccess=()=>{archiveDb=req.result;flushArchive();};
+    }catch(e){}
+  }
+  function exportArchive(){
+    const download=rows=>{
+      const fields=['id','time','type','title','balls','spin','hitSpin','test','mode','outcome','net'];
+      const csv='\uFEFF'+[fields,...rows.map(h=>fields.map(k=>h[k]??''))].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+      const u=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='garo12-history-v27.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);
+    };
+    const merge=rows=>{const all=new Map([...rows,...s.archiveQueue,...s.history].map(x=>[x.id||JSON.stringify(x),x]));download([...all.values()].sort((a,b)=>a.time-b.time));};
+    if(!archiveDb){merge([]);return;}
+    try{const q=archiveDb.transaction('events','readonly').objectStore('events').getAll();q.onsuccess=()=>merge(q.result);q.onerror=()=>merge([]);}catch(e){merge([]);}
+  }
   function toast(message){
     $el.toast.textContent=message;$el.toast.classList.add('show');clearTimeout(toastTimer);
     toastTimer=setTimeout(()=>$el.toast.classList.remove('show'),2400);
@@ -789,7 +829,7 @@
     setSoundTrack(key,src,stage);
   }
   function playSoundEffect(key){
-    if(!s.sound)return;
+    if(recovering||!s.sound)return;
     const player=soundPlayers[key];
     // Allow the COMPLETE voice to start as soon as its data URI finishes loading.
     // The play() promise waits for media readiness; don't prematurely fall back to synth notes.
@@ -868,7 +908,7 @@
     removeSoundFromDB(key);loadDefaultSound(key);toast('기본 음향으로 복원');
   }));
   function audio(type='tap'){
-    if(!s.sound)return;
+    if(recovering||!s.sound)return;
     try{
       const Ctx=window.AudioContext||window.webkitAudioContext;
       if(!Ctx)return;
@@ -891,7 +931,7 @@
     extreme:[300,100,500,100,800],lt:[500,100,300,100,500],
     complete:[500,120,500,120,500,120,1000]
   });
-  function vibrate(pattern){try{return s.vibration&&typeof navigator.vibrate==='function'&&navigator.vibrate(pattern);}catch(e){return false;}}
+  function vibrate(pattern){try{return !recovering&&s.vibration&&typeof navigator.vibrate==='function'&&navigator.vibrate(pattern);}catch(e){return false;}}
   function installVibrationControls(){
     const dialog=$('soundDialog');if(!dialog||$('vibrationEnabled'))return;
     const panel=document.createElement('div');panel.style.cssText='padding:12px;margin:12px 0;border:1px solid #bca46b66;border-radius:10px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;';
@@ -975,8 +1015,8 @@
     if(s.completed)return;
     s.completed=true;s.completeAt=Date.now();s.auto=false;
     clearTimeout(autoTimer);autoTimer=null;
-    s.history.unshift({type:'complete',title:'コンプリート 달성 · MY 95,000발',balls:0,test:false,
-      spin:s.totalSpins,hitSpin:null,time:Date.now()});
+    s.history.unshift(queueArchive({type:'complete',title:'コンプリート 달성 · MY 95,000발',balls:0,test:false,
+      spin:s.totalSpins,hitSpin:null,time:Date.now()}));
     s.history=s.history.slice(0,70);
     addPoint(true);
     playSoundEffect('complete');
@@ -993,17 +1033,18 @@
     test=test||Number(s.multiplier)!==1;
     statGroup(test,batchActive).paid+=balls;
     if(test)s.testEvents++;
-    s.history.unshift({type,title,balls,test,spin:s.totalSpins,hitSpin:Math.max(0,Math.round(hitSpin)),time:Date.now()});
+    s.history.unshift(queueArchive({type,title,balls,test,spin:s.totalSpins,hitSpin:Math.max(0,Math.round(hitSpin)),time:Date.now(),mode:s.mode,net:Math.round(s.payout-s.spent)}));
     s.history=s.history.slice(0,70);
     addPoint(true);
   }
   function addPayout(amount,count=1){
     s.payout+=amount;s.totalHits+=count;
-    s.currentChain+=count;
+    s.currentChain+=count;s.chainBalls+=amount;
+    s.maxChainBalls=Math.max(s.maxChainBalls,s.chainBalls);
     s.bestChain=Math.max(s.bestChain,s.currentChain);
   }
   function finishChain(){
-    s.currentChain=0;s.labChain=false;s.mode='normal';
+    s.currentChain=0;s.chainBalls=0;s.labChain=false;s.mode='normal';
   }
   function setInfo(msg,tag){$el.screenMessage.textContent=msg;$el.banner.textContent=tag||msg;}
   function render(){
@@ -1180,10 +1221,10 @@
   }
   async function normalTurn(force){
     s.totalSpins++;s.currentDry++;s.spent+=250/s.rate;updateMinNet();
-    const hold=force?makeHold(true):s.holds.shift()||makeHold(false);
+    const hold=turnPlan.hold;if(turnPlan.consumeHold)s.holds.shift();
     const roll=hold.roll,test=force||hold.multiplier!==1;
     const stats=statGroup(test);countSpin(stats,roll);
-    const script=customScript(buildNormalScript(roll),hold);
+    const script=turnPlan.script;
     for(const key of new Set(script.scenes.map(x=>x.key).filter(k=>REACH_KEYS.has(k))))statCue(stats.reach,key,roll==='symbol');
     for(const key of hold.cues)statCue(stats.cue,key,roll==='symbol');
     renderHolds();
@@ -1212,7 +1253,7 @@
     addPayout(1500,1);record('normal','액정 도안 당첨 · 10R',1500,test,hitSpin);
     playSoundEffect('prewin_gold');
     await showBigWinner(1500,'図柄揃い',test,'bigwin');
-    const firstWin=Math.random()<.5;stats.firstTry++;if(firstWin)stats.firstWin++;
+    const firstWin=turnPlan.firstWin;stats.firstTry++;if(firstWin)stats.firstWin++;
     await showConfrontation(true,firstWin?'win':'loss');
     await showBattleResult(firstWin,firstWin?'극한 7500 배틀 진입':'1,500발 획득 후 통상 복귀',null,'first_battle');
     if(firstWin){
@@ -1224,7 +1265,7 @@
   }
   async function battleTurn(force){
     clearShow();s.busy=true;
-    const success=force||Math.random()<.5,test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.extTry++;if(success)stats.extWin++;
+    const success=turnPlan.success,test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.extTry++;if(success)stats.extWin++;
     await showConfrontation(false,success?'win':'loss');
     if(success){
       addPayout(7500,5);s.ltEntries++;record('lt','극한 7500 승리 · LT 진입',7500,test);
@@ -1244,7 +1285,7 @@
     clearShow();$el.screenFocus.style.opacity='0';$el.battleOverlay.hidden=false;
     $el.battleOverlay.dataset.kind='lt';$el.battleEyebrow.textContent='MAKAI CHANCE · LUCKY TRIGGER';$el.battleTitle.innerHTML='魔戒<br>CHANCE';
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
-    const roll=force?0:Math.random(),test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.ltTry++;if(roll<.76)stats.ltKeep++;if(roll<.25)stats.lt7500++;
+    const roll=turnPlan.ltRoll,test=force||s.labChain||Number(s.multiplier)!==1;const stats=statGroup(test);stats.ltTry++;if(roll<.76)stats.ltKeep++;if(roll<.25)stats.lt7500++;
     showEventArt(ltModeScene());
     audio('battle');const ltKind=roll<.25?'lt7500':roll<.76?'lt1500':'ltend';
     if(!await playSceneVideo(ltModeScene(),{outcome:ltKind})&&!await playSceneVideo(ltModeScene(),{outcome:'intro'}))await wait(tempo(12000));
@@ -1272,6 +1313,7 @@
   }
   async function executeTurn(force=false,source='manual'){
     if(s.busy||s.completed)return;
+    if(s.pendingTurn)source='recovery';
     // The first turn after a stopped jackpot must be initiated manually.
     if(source!=='auto'){
       autoStoppedByHit=false;
@@ -1283,20 +1325,46 @@
     s.busy=true;
     const mode=s.mode;
     try{
+      transactionBase=JSON.parse(JSON.stringify(s));transactionBase.pendingTurn=null;
+      turnPlan=s.pendingTurn||planTurn(mode,force);force=turnPlan.force;s.pendingTurn=turnPlan;recovering=source==='recovery';
+      if(!storage())toast('저장 공간 제한 · 새로고침 복구 불가 가능');
       render();
       if(mode==='normal')await normalTurn(force);
       else if(mode==='battle')await battleTurn(force);
       else await ltTurn(force);
       // Current winning/battle animation has finished. Then finalize the play lock.
       if(hasReachedComplete())markComplete();
-    }catch(e){console.error('GARO simulation error',e);toast('일시적 오류가 발생했습니다. 다시 회전하세요.');clearInterval(interval);interval=null;}
+      queueArchive({type:'turn',title:mode,mode,outcome:mode==='normal'?turnPlan.hold.roll:mode==='battle'?(turnPlan.success?'win':'loss'):turnPlan.ltRoll<.25?'7500':turnPlan.ltRoll<.76?'1500':'end',balls:s.payout-transactionBase.payout,spin:s.totalSpins,time:Date.now(),test:force||transactionBase.labChain||Number(s.multiplier)!==1,net:Math.round(s.payout-s.spent)});
+      transactionBase=null;turnPlan=null;s.pendingTurn=null;
+      if(s.autoHold&&s.mode==='normal'&&!s.completed)fillHolds();
+      const saved=storage();if(saved)flushArchive();else toast('저장 실패 · 기록을 CSV로 보관하세요.');
+      if(recovering&&saved)toast('중단된 판정 복원 완료');
+    }catch(e){
+      console.error('GARO simulation error',e);clearInterval(interval);interval=null;
+      if(transactionBase){const p=turnPlan;Object.assign(s,transactionBase);s.pendingTurn=p;transactionBase=null;turnPlan=null;}
+      s.auto=false;toast('연출 오류 · 다시 회전하면 저장된 판정을 복구합니다.');
+    }
     finally{
-      s.busy=false;$el.display.classList.remove('is-win','is-ready');
+      recovering=false;s.busy=false;$el.display.classList.remove('is-win','is-ready');
       if(s.mode!=='normal')$el.screenFocus.style.opacity='0';else $el.screenFocus.style.opacity='1';
       render();scheduleAuto();
     }
   }
 
+  function planTurn(mode,force){
+    const p={mode,force:!!force};
+    if(mode==='normal'){
+      p.consumeHold=!force&&s.holds.length>0;p.hold=p.consumeHold?s.holds[0]:makeHold(force);
+      p.script=customScript(buildNormalScript(p.hold.roll),p.hold);
+      if(p.hold.roll==='symbol')p.firstWin=Math.random()<.5;
+    }else if(mode==='battle')p.success=force||Math.random()<.5;
+    else p.ltRoll=force?0:Math.random();
+    return p;
+  }
+  function fillHolds(){
+    if(s.mode!=='normal'||s.completed)return;
+    while(s.holds.length<4)s.holds.push(makeHold());
+  }
   function statGroup(test=false,batch=false){return s.detail[test?'test':batch?'batch':'live'];}
   function statCue(map,key,hit){const x=map[key]||(map[key]={shown:0,hit:0});x.shown++;if(hit)x.hit++;}
   function countSpin(d,roll){
@@ -1319,15 +1387,16 @@
     return {roll,cues,color,multiplier:m,custom:c};
   }
   function addHold(){
-    if(s.completed||s.mode!=='normal'||s.holds.length>=4)return;
+    if(s.completed||s.busy||s.pendingTurn||s.mode!=='normal'||s.holds.length>=4)return;
     const h=makeHold();s.holds.push(h);renderHolds();storage();
   }
   function renderHolds(){
     const bar=$('v26Hold');if(!bar)return;
     for(let i=0;i<4;i++){const cell=bar.children[i],h=s.holds[i];cell.textContent=h?h.color:'○';cell.style.background=h?.cues?.length?'#6b2923':'#24242d';cell.title=h?.cues?.join(' / ')||'保留';}
     $('v26HoldInfo').textContent='保留 '+s.holds.length+'/4'+(s.holds[0]?.cues?.length?' · '+s.holds[0].cues.join(' / '):'');
-    $('v26AddHold').disabled=s.completed||s.mode!=='normal'||s.holds.length>=4;
-    $('probSelect').disabled=s.holds.length>0||s.busy||s.mode!=='normal';
+    $('v26AddHold').disabled=s.completed||s.busy||!!s.pendingTurn||s.mode!=='normal'||s.holds.length>=4;
+    $('probSelect').disabled=s.holds.length>0||s.busy||!!s.pendingTurn||s.mode!=='normal';
+    $el.spinRate.disabled=s.busy||!!s.pendingTurn;
   }
   function customScript(script,h){
     const c=h.custom||s.custom,cues=h.cues||[];
@@ -1399,7 +1468,7 @@
 
   function simulateBatch(){
     if(s.completed){toast('컴플리트 종료 상태입니다. 기록 초기화 후 다시 시작하세요.');return;}
-    if(s.busy||s.mode!=='normal'){toast('통상 상태에서만 1,000회 실험할 수 있습니다.');return;}
+    if(s.busy||s.pendingTurn||s.mode!=='normal'){toast('통상 상태에서만 1,000회 실험할 수 있습니다.');return;}
     autoStoppedByHit=false;autoStopReason='';
     if(s.auto)toggleAuto(false);
     if(s.holds.length){toast('보류를 먼저 소진한 후 통계 실험을 시작하세요.');return;}
@@ -1442,7 +1511,7 @@
       setInfo('1,000회 통계 실험 완료','SIMULATION COMPLETE');
       toast(`${fmt(processed)}회 완료 · 총 출구슬 +${fmt(s.payout-before)}발`);
     }
-    addPoint(true);render();
+    addPoint(true);render();flushArchive();
   }
   function toggleAuto(value=!s.auto){
     if(s.completed){toast('컴플리트 종료 상태입니다. 기록을 초기화하세요.');return;}
@@ -1456,9 +1525,9 @@
     if(s.auto&&!s.busy)scheduleAuto();
   }
   function reset(){
-    if(s.busy){toast('연출 종료 후 초기화할 수 있습니다.');return;}
+    if(s.busy||s.pendingTurn){toast('연출 및 복구 종료 후 초기화할 수 있습니다.');return;}
     if(!confirm('모든 회전 기록·출구슬·수지 그래프를 초기화할까요?'))return;
-    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats()};
+    const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats(),autoHold:s.autoHold,archiveQueue:s.archiveQueue};
     Object.assign(s,fresh(),settings);clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
@@ -1482,9 +1551,9 @@
   $('swordButton').addEventListener('click',()=>{if(s.completed)return;if(consumeScenePush())return;if(s.busy){audio('tap');flash();return;}executeTurn();});
   $('forceWin').addEventListener('click',()=>{if(s.completed)return;if(s.busy){toast('연출이 끝난 뒤 테스트하세요.');return;}toast('TEST · 이번 판정은 강제 성공으로 처리합니다.');executeTurn(true);});
   $('rushDirect').addEventListener('click',()=>{
-    if(s.busy||s.completed){toast(s.completed?'컴플리트 종료 상태입니다.':'연출 종료 후 LT 직행할 수 있습니다.');return;}
+    if(s.busy||s.pendingTurn||s.completed){toast(s.completed?'컴플리트 종료 상태입니다.':'연출 종료 후 LT 직행할 수 있습니다.');return;}
     autoStoppedByHit=false;autoStopReason='';
-    s.mode='lt';s.labChain=true;s.ltEntries++;s.currentChain=0;s.testEvents++;
+    s.mode='lt';s.labChain=true;s.ltEntries++;s.currentChain=0;s.chainBalls=0;s.testEvents++;
     setInfo('TEST · LT 직행 · 지급구슬 없음','MAKAI CHANCE LT');
     render();toast('TEST · LT 직행 (당첨 구슬은 부여되지 않습니다)');
   });
@@ -1534,12 +1603,15 @@
     randomReels();$el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
   }
   // The existing large HTML contains embedded media; update visible version labels without rewriting assets.
-  document.title=document.title.replace(/v2\.[2345]\b/g,'v2.6');
+  document.title=document.title.replace(/v2\.[23456]\b/g,'v2.7');
   const versionWalker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   for(let n=versionWalker.nextNode();n;n=versionWalker.nextNode()){
-    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[2345]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[2345]\b/g,'v2.6');
+    if(!n.parentElement?.closest('script,style,textarea')&&/v2\.[23456]\b/.test(n.nodeValue))n.nodeValue=n.nodeValue.replace(/v2\.[23456]\b/g,'v2.7');
   }
   installVibrationControls();
   installV26();
+  initArchive();
   render();
+  window.addEventListener('online',()=>{youtubeRetryAt=0;ensureYouTubeAPI();flushArchive();});
+  if(s.pendingTurn&&!s.completed)executeTurn(false,'recovery');
 })();
