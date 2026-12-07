@@ -1,5 +1,5 @@
 /*
- * GARO XII SIM v2.0 (result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
+ * GARO XII SIM v2.2 (outcome-linked optional cinematic playback, result-synchronised event progression, hit history, MY95,000 complete) — independent fan prototype, original SVG/CSS visuals.
  * Probability model (published reference specs):
  * Normal: symbols 1/437.49, GARO Charge 1/1749.97 (exclusive outcomes).
  * Symbol: 1500 balls, first battle 50% -> Extreme 7500 battle.
@@ -40,7 +40,7 @@
     currentChain:0,bestChain:0,payout:0,spent:0,mode:'normal',labChain:false,
     speed:'1',rate:17,multiplier:1,sound:true,volume:.7,auto:false,busy:false,
     history:[],points:[{x:0,y:0}],lastPayout:0,testEvents:0,
-    minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern'
+    minNet:0, completed:false,completeAt:null,extremeNotify:'sword',ltPresentation:'modern',videoEnabled:true,officialVideosEnabled:true
   });
   const s = fresh();
   try {
@@ -73,6 +73,8 @@
   s.volume=Number.isFinite(s.volume)?Math.min(1,Math.max(0,s.volume)):.7;
   if(!['sword','shindai'].includes(s.extremeNotify))s.extremeNotify='sword';
   if(!['modern','classic','vfog'].includes(s.ltPresentation))s.ltPresentation='modern';
+  s.videoEnabled=s.videoEnabled!==false;
+  s.officialVideosEnabled=s.officialVideosEnabled!==false;
   s.auto=false;s.busy=false;
   let interval=null,autoTimer=null,toastTimer=null,audioCtx=null;
   // Temporary UI state only: a real draw/CHARGE ended autoplay and awaits a manual turn.
@@ -88,6 +90,420 @@
   const pick = arr => arr[randInt(0,arr.length-1)];
   const posterFile = key => window.GARO_EVENT_POSTERS?.[key] || null;
   const EVENT_KEYS = ['preview_hold','preview_knight','reach_story','reach_flash','reach_2d','reach_song','reach_drive','reach_sword','reach_garosp','reach_amamiya','reach_full','charge','bigwin','first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end'];
+
+  // v2.1: independent media sequencer. Media NEVER decides a win or changes a payout.
+  // Assets belong to their uploader; no footage from other simulators is embedded.
+  const VIDEO_DB_NAME='garo12-scene-videos-v21';
+  const VIDEO_DB_STORE='scene_media';
+  const VIDEO_URL_KEY='garo12-scene-video-urls-v21';
+  const localVideoUrls={};
+  const importedVideoUrls={};
+  const videoSourceLabels={};
+  let videoDb=null,videoPlayerEnd=null,videoPushRelease=null,videoPushTimer=null;
+  const pendingVideoSaves=new Map();
+  let videoPushPending=false,videoNowKey='',videoSceneIsPreview=false;
+  let turnClipsSeen=new Set();
+  const videoElement=$('sceneVideo');
+  const videoLayer=$('sceneVideoLayer');
+  const videoStatus=$('sceneVideoStatus');
+  const videoSkip=$('sceneVideoSkip');
+  const videoPush=$('sceneVideoPush');
+  const videoProg=$('sceneVideoProgress');
+  const videoInlineDemo=window.GARO_INLINE_VIDEO_DEMOS||{};
+
+  // Public official/site-hosted YouTube embeds only. Nothing downloaded or reuploaded.
+  // Chapters grounded in the published 2025-08-01 ニコナナ walkthrough timestamps.
+  // Avoid wrong-result playback: certain scenes are permitted ONLY for symbol wins.
+  const PUBLIC_YOUTUBE_SCENES=Object.freeze({
+    reach_story:{id:'Udwb4NLR7LM',start:12,end:35,title:'牙狼連続予告 · ニコナナ 해설'},
+    reach_flash:{id:'Udwb4NLR7LM',start:47,end:58,title:'C.F.O.G. 예고 · ニコナナ 해설'},
+    reach_garosp:{id:'R8fdCbHz5u0',start:0,end:26,title:'牙狼SPリーチ · Pachibee 제공',hitOnly:true},
+    reach_amamiya:{id:'9KdZfVrDasA',start:0,end:26,title:'雨宮SP 鵺 · Pachibee 제공',hitOnly:true},
+    bigwin:{id:'Udwb4NLR7LM',start:232,end:246,title:'BATTLE BONUS · 니코나나 실기'},
+    first_battle:{id:'TUssmj7XAW4',start:0,end:25,title:'初当り / 極限7500 · Pachibee',introOnly:true},
+    extreme_mode:{id:'fp7ZtFvAm2E',start:0,end:26,title:'극한7500 牙狼剣告知 · 산세이 공식'},
+    battle_success:{id:'Mxp71KdkV6s',start:0,end:27,title:'7,500발 획득 · 산세이 공식'},
+    lt_ready_modern:{id:'Udwb4NLR7LM',start:482,end:502,title:'魔戒CHANCE 모던 · ニコナナ'},
+    lt_ready_classic:{id:'Udwb4NLR7LM',start:571,end:591,title:'魔戒CHANCE 클래식 · ニコナナ'},
+    lt_ready_vfog:{id:'Udwb4NLR7LM',start:666,end:684,title:'魔戒CHANCE V.F.O.G. · ニコナナ'},
+    lt_7500:{id:'Mxp71KdkV6s',start:0,end:27,title:'LT 7,500발 · 산세이 공식'}
+  });
+  const youtubeHost=$('sceneYouTubeHost');
+  const youtubeSource=$('sceneYouTubeOpen');
+  const youtubeMuteButton=$('sceneYouTubeSound');
+  let youtubePlayer=null, youtubeAPIPromise=null, youtubeUnavailable=false;
+  function officialScene(key,outcome){
+    if(!s.officialVideosEnabled)return null;
+    const v=PUBLIC_YOUTUBE_SCENES[key];
+    if(!v)return null;
+    if(v.hitOnly && outcome==='miss')return null;
+    if((key==='first_battle'||key==='extreme_mode')&&outcome==='loss')return null;
+    // Do not assign generic full-length LT montages to fail/1500 outcomes.
+    return v;
+  }
+  function ensureYouTubeAPI(){
+    if(youtubeUnavailable)return Promise.resolve(null);
+    if(window.YT && typeof window.YT.Player==='function')return Promise.resolve(window.YT);
+    if(youtubeAPIPromise)return youtubeAPIPromise;
+    youtubeAPIPromise=new Promise(resolve=>{
+      let settled=false;
+      const done=v=>{if(settled)return;settled=true;resolve(v);};
+      const previous=window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady=()=>{
+        try{if(typeof previous==='function')previous();}catch(e){}
+        done(window.YT?.Player?window.YT:null);
+      };
+      const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';
+      script.async=true;script.onerror=()=>done(null);document.head.appendChild(script);
+      setTimeout(()=>done(window.YT?.Player?window.YT:null),8500);
+    }).then(yt=>{if(!yt){youtubeAPIPromise=null;youtubeUnavailable=true;}return yt;});
+    return youtubeAPIPromise;
+  }
+  async function playOfficialYouTube(key,meta,{preview=false,push=false}={}){
+    if(!youtubeHost)return false;
+    stopSceneVideo();
+    videoNowKey=key;videoSceneIsPreview=preview;
+    videoLayer.hidden=false; videoElement.hidden=true;
+    youtubeHost.hidden=false;youtubeSource.hidden=false;
+    youtubeMuteButton.hidden=!s.sound;
+    youtubeSource.href=`https://www.youtube.com/watch?v=${meta.id}&t=${meta.start}s`;
+    videoStatus.textContent='실기영상 · '+meta.title;
+    youtubeMuteButton.textContent='🔊 소리 켜기';
+    videoProg.style.width='0%';videoPush.hidden=true;
+    return new Promise(resolve=>{
+      let done=false,player=null,timeout=null,startTimeout=null,pushMonitor=null,pushFired=false;
+      const cleanup=success=>{
+        if(done)return;done=true;
+        clearTimeout(timeout);clearTimeout(startTimeout);clearInterval(pushMonitor);
+        if(videoPushTimer){clearTimeout(videoPushTimer);videoPushTimer=null;}
+        videoPushRelease=null;
+        if(videoPlayerEnd===cleanup)videoPlayerEnd=null;
+        videoPush.hidden=true;videoPushPending=false;videoPushRelease=null;
+        youtubeMuteButton.hidden=true;youtubeSource.hidden=true;
+        // Keep the original, licensed host as a YouTube iframe; do not extract bytes.
+        try{player?.destroy?.();}catch(e){}
+        if(youtubePlayer===player)youtubePlayer=null;
+        youtubeHost.replaceChildren();youtubeHost.hidden=true;
+        videoLayer.hidden=true;videoNowKey='';videoSceneIsPreview=false;
+        videoElement.hidden=false;
+        resolve(success);
+      };
+      videoPlayerEnd=cleanup;
+      startTimeout=setTimeout(()=>cleanup(false),13000);
+      ensureYouTubeAPI().then(YT=>{
+        if(done)return;
+        if(!YT?.Player){cleanup(false);return;}
+        const mount=document.createElement('div');mount.id='garo22YouTubePlayer';
+        youtubeHost.replaceChildren(mount);
+        try{
+          player=new YT.Player(mount,{
+            width:'100%',height:'100%',videoId:meta.id,
+            playerVars:{autoplay:1,controls:1,playsinline:1,rel:0,start:meta.start,end:meta.end,
+              origin:location.origin,enablejsapi:1,iv_load_policy:3},
+            events:{
+              onReady:e=>{
+                if(done)return;
+                try{
+                  e.target.mute(); // Most browsers block autoplay with sound.
+                  e.target.playVideo();
+                  if(typeof e.target.setPlaybackRate==='function')
+                    e.target.setPlaybackRate(Math.min(2,mediaSpeed()));
+                  videoStatus.textContent='실기영상 · '+meta.title+' · 🔇 (소리 켜기 가능)';
+                  clearTimeout(startTimeout);
+                  startTimeout=setTimeout(()=>cleanup(false),9000);
+                  timeout=setTimeout(()=>cleanup(false),Math.max(14000,Math.min(65000,((meta.end-meta.start)/Math.min(2,mediaSpeed())+12)*1000)));
+                }catch(e){cleanup(false);}
+              },
+              onStateChange:e=>{
+                if(done)return;
+                if(e.data===1){
+                  clearTimeout(startTimeout);
+                  if(push&&!pushFired&&!pushMonitor)pushMonitor=setInterval(()=>{
+                    if(done||pushFired||!player||typeof player.getCurrentTime!=='function')return;
+                    try{
+                      const fraction=(player.getCurrentTime()-meta.start)/Math.max(1,meta.end-meta.start);
+                      if(fraction<.63)return;
+                      pushFired=true;clearInterval(pushMonitor);pushMonitor=null;
+                      player.pauseVideo();videoPushPending=true;videoPush.hidden=false;
+                      videoStatus.textContent='PUSH! · 검 버튼 또는 화면 PUSH';
+                      videoPushRelease=()=>{
+                        videoPushPending=false;videoPush.hidden=true;
+                        videoStatus.textContent='실기영상 · '+meta.title;
+                        try{player.playVideo()}catch(e){}
+                      };
+                      videoPushTimer=setTimeout(endPushGate,4200);
+                    }catch(e){}
+                  },180);
+                }
+                if(e.data===0){cleanup(true);}
+              },
+              onError:()=>cleanup(false)
+            }
+          });
+          youtubePlayer=player;
+        }catch(e){cleanup(false);}
+      }).catch(()=>cleanup(false));
+    });
+  }
+  youtubeMuteButton?.addEventListener('click',()=>{
+    if(!s.sound||!youtubePlayer)return;
+    try{
+      if(youtubePlayer.isMuted?.()){
+        youtubePlayer.unMute();youtubePlayer.setVolume(Math.round(s.volume*100));
+        youtubeMuteButton.textContent='🔇 음소거';
+      }else{
+        youtubePlayer.mute();youtubeMuteButton.textContent='🔊 소리 켜기';
+      }
+    }catch(e){}
+  });
+
+  try{
+    const storedLinks=JSON.parse(localStorage.getItem(VIDEO_URL_KEY)||'{}');
+    for(const [k,v] of Object.entries(storedLinks)){
+      if(EVENT_KEYS.includes(k)&&typeof v==='string'&&v.length<1024)localVideoUrls[k]=v;
+    }
+  }catch(e){}
+  const safeMediaUrl=value=>{
+    const src=(value||'').trim();
+    if(!src||src.length>1024||/^(?:javascript|data|blob|file):/i.test(src))return null;
+    if(/^(?:https?:)?\/\//i.test(src)){
+      try{const u=new URL(src,location.href);if(!['https:','http:'].includes(u.protocol))return null;return u.href;}
+      catch(e){return null;}
+    }
+    if(src.includes('\\')||src.startsWith('/')||src.includes('..'))return null;
+    return src;
+  };
+  function sceneVideoSource(key){
+    if(importedVideoUrls[key])return importedVideoUrls[key];
+    if(localVideoUrls[key])return localVideoUrls[key];
+    // The user can publish licensed clips into their own GitHub repository and map
+    // them in window.GARO_VIDEO_MAP inside index.html (example: "videos/charge.mp4").
+    const mapped=window.GARO_VIDEO_MAP?.[key];
+    if(mapped&&safeMediaUrl(mapped))return safeMediaUrl(mapped);
+    return videoInlineDemo[key]||'';
+  }
+  function videoStatusLabel(key){
+    if(importedVideoUrls[key])return '브라우저 등록 영상';
+    if(localVideoUrls[key])return '연결된 영상 URL';
+    if(window.GARO_VIDEO_MAP?.[key])return 'GitHub 연출 영상';
+    if(officialScene(key))return '유튜브 실기영상 (외부 재생)';
+    if(videoInlineDemo[key])return '내장 데모 영상';
+    return '영상 없음 · 기존 이미지 컷신';
+  }
+  function mediaSpeed(){return s.speed==='fast'?8:Math.max(1,Math.min(4,Number(s.speed)||1));}
+  function endPushGate(){
+    if(videoPushTimer){clearTimeout(videoPushTimer);videoPushTimer=null;}
+    if(videoPushRelease){const resume=videoPushRelease;videoPushRelease=null;resume();}
+    videoPushPending=false;
+    videoPush.hidden=true;
+  }
+  function consumeScenePush(){
+    if(!videoPushPending)return false;
+    flash();audio('tap');vibrate([60,30,90]);
+    endPushGate();
+    return true;
+  }
+  function stopSceneVideo(){
+    if(videoPlayerEnd){const done=videoPlayerEnd;videoPlayerEnd=null;done(false);}
+    else{
+      endPushGate();videoElement.pause();videoElement.removeAttribute('src');
+      videoElement.load();videoLayer.hidden=true;videoNowKey='';
+      if(youtubePlayer){try{youtubePlayer.destroy()}catch(e){}youtubePlayer=null;}
+      if(youtubeHost){youtubeHost.replaceChildren();youtubeHost.hidden=true;}
+    }
+  }
+  // If a clip exists, play it all the way through unless the user chooses SKIP.
+  // If loading fails or the browser rejects playback, use the image scene instead.
+  async function playSceneVideo(key,{push=false,preview=false,outcome=null}={}){
+    if(!s.videoEnabled||s.speed==='fast')return false;
+    const canUseOfficial=!importedVideoUrls[key]&&!localVideoUrls[key]&&!window.GARO_VIDEO_MAP?.[key];
+    const official=canUseOfficial?officialScene(key,outcome):null;
+    const src=official?'':sceneVideoSource(key);
+    if(!official&&!src)return false;
+    // A win may show the same result card twice (judgement -> payout), but the
+    // same clip should play only once within one draw. Next draws start fresh.
+    if(!preview && turnClipsSeen.has(key))return false;
+    if(!preview)turnClipsSeen.add(key);
+    if(official)return playOfficialYouTube(key,official,{push,preview});
+    stopSceneVideo();
+    videoNowKey=key;videoSceneIsPreview=preview;
+    videoLayer.hidden=false;
+    videoStatus.textContent='VIDEO · '+(labelScene(key)||key);
+    videoPush.hidden=true;videoProg.style.width='0%';
+    videoElement.muted=!s.sound;
+    videoElement.volume=s.volume;
+    videoElement.playbackRate=mediaSpeed();
+    videoElement.preload='auto';
+    videoElement.src=src;
+    videoElement.load();
+    return new Promise(resolve=>{
+      let finished=false,timeout=null,raf=0,pushStarted=false;
+      const cleanup=result=>{
+        if(finished)return;
+        finished=true;
+        clearTimeout(timeout);cancelAnimationFrame(raf);
+        endPushGate();
+        videoElement.onended=null;videoElement.onerror=null;
+        videoElement.onloadedmetadata=null;
+        videoElement.pause();videoElement.removeAttribute('src');videoElement.load();
+        videoLayer.hidden=true;videoNowKey='';videoSceneIsPreview=false;
+        if(videoPlayerEnd===cleanup)videoPlayerEnd=null;
+        resolve(result);
+      };
+      videoPlayerEnd=cleanup;
+      const gatePush=()=>{
+        if(!push||pushStarted||videoPushPending||!videoElement.duration)return;
+        if(videoElement.currentTime<videoElement.duration*.60)return;
+        pushStarted=true;videoPushPending=true;
+        videoElement.pause();videoPush.hidden=false;
+        videoStatus.textContent='PUSH! · 검 버튼 또는 화면 버튼';
+        videoPushRelease=()=>{
+          videoPushPending=false;videoPush.hidden=true;
+          videoStatus.textContent='VIDEO · '+(labelScene(key)||key);
+          const p=videoElement.play();if(p?.catch)p.catch(()=>cleanup(false));
+        };
+        // Never block a simulated outcome indefinitely. Still allow manual PUSH.
+        videoPushTimer=setTimeout(endPushGate,4200);
+      };
+      const tick=()=>{
+        if(finished)return;
+        const d=Number(videoElement.duration)||0;
+        videoProg.style.width=d?Math.min(100,100*videoElement.currentTime/d).toFixed(1)+'%':'0%';
+        gatePush();
+        raf=requestAnimationFrame(tick);
+      };
+      videoElement.onended=()=>cleanup(true);
+      videoElement.onerror=()=>cleanup(false);
+      videoElement.onloadedmetadata=()=>{
+        videoElement.playbackRate=mediaSpeed();
+        // Limit unexpectedly long clips to 30 seconds, and always clean up if stalled.
+        const maxWait=Math.max(5500,Math.min(35000,((videoElement.duration||12)/mediaSpeed()+5)*1000));
+        clearTimeout(timeout);timeout=setTimeout(()=>cleanup(false),maxWait);
+      };
+      timeout=setTimeout(()=>cleanup(false),45000);
+      raf=requestAnimationFrame(tick);
+      const attempt=videoElement.play();
+      if(attempt?.catch)attempt.catch(async()=>{
+        if(finished)return;
+        // Audio autoplay can be blocked; retry muted before falling back to the poster.
+        videoElement.muted=true;
+        try{await videoElement.play();}catch(e){cleanup(false);}
+      });
+    });
+  }
+  function refreshVideoDialog(){
+    const key=$('videoSceneSelect').value;
+    $('videoSlotStatus').textContent=`${labelScene(key)} · ${videoStatusLabel(key)}`;
+    $('videoUrlInput').value=localVideoUrls[key]||'';
+    $('videoEnabledCheck').checked=s.videoEnabled;
+    $('officialVideosEnabledCheck').checked=s.officialVideosEnabled;
+    $('videoCount').textContent=`${EVENT_KEYS.filter(k=>importedVideoUrls[k]||localVideoUrls[k]||window.GARO_VIDEO_MAP?.[k]||officialScene(k)||videoInlineDemo[k]).length} / ${EVENT_KEYS.length} 연결`;
+  }
+  function openVideoDialog(){
+    refreshVideoDialog();
+    const d=$('videoDialog');if(d.showModal&&!d.open)d.showModal();else d.setAttribute('open','');
+  }
+  function closeVideoDialog(){
+    const d=$('videoDialog');if(d.close)d.close();else d.removeAttribute('open');
+    if(videoSceneIsPreview)stopSceneVideo();
+  }
+  function attachImportedVideo(key,blob,save=true){
+    if(!EVENT_KEYS.includes(key)||!(blob instanceof Blob))return;
+    if(importedVideoUrls[key])URL.revokeObjectURL(importedVideoUrls[key]);
+    importedVideoUrls[key]=URL.createObjectURL(blob);
+    if(save){
+      if(!videoDb)pendingVideoSaves.set(key,blob);
+      else{
+        try{const t=videoDb.transaction(VIDEO_DB_STORE,'readwrite');t.objectStore(VIDEO_DB_STORE).put(blob,key);
+          t.onerror=()=>toast('영상 저장 실패 · 브라우저 저장공간을 확인해주세요.');}
+        catch(e){toast('영상 저장 오류');}
+      }
+    }
+    refreshVideoDialog();
+  }
+  function initVideoDB(){
+    if(!('indexedDB'in window))return;
+    try{
+      const r=indexedDB.open(VIDEO_DB_NAME,1);
+      r.onupgradeneeded=()=>r.result.createObjectStore(VIDEO_DB_STORE);
+      r.onsuccess=()=>{
+        videoDb=r.result;
+        const t=videoDb.transaction(VIDEO_DB_STORE,'readonly');
+        EVENT_KEYS.forEach(key=>{
+          const q=t.objectStore(VIDEO_DB_STORE).get(key);
+          q.onsuccess=()=>{
+            if(pendingVideoSaves.has(key))return;
+            if(q.result instanceof Blob)attachImportedVideo(key,q.result,false);
+          };
+        });
+        if(pendingVideoSaves.size){
+          try{
+            const pendingTx=videoDb.transaction(VIDEO_DB_STORE,'readwrite');
+            for(const [key,blob] of pendingVideoSaves)pendingTx.objectStore(VIDEO_DB_STORE).put(blob,key);
+            pendingTx.oncomplete=()=>pendingVideoSaves.clear();
+            pendingTx.onerror=()=>toast('영상 저장공간을 확인해주세요.');
+          }catch(e){}
+        }
+      };
+    }catch(e){}
+  }
+  $('videoSettings').addEventListener('click',openVideoDialog);
+  $('videoDialogClose').addEventListener('click',closeVideoDialog);
+  $('videoSceneSelect').addEventListener('change',refreshVideoDialog);
+  $('officialVideosEnabledCheck').addEventListener('change',e=>{
+    s.officialVideosEnabled=e.target.checked;storage();refreshVideoDialog();
+    toast(s.officialVideosEnabled?'공개 실기영상 ON · YouTube 네트워크 필요':'공개 실기영상 OFF · 기존 데모/이미지 사용');
+  });
+  $('videoEnabledCheck').addEventListener('change',e=>{
+    s.videoEnabled=e.target.checked;storage();refreshVideoDialog();
+    if(!s.videoEnabled)stopSceneVideo();
+    toast(s.videoEnabled?'영상 연출 ON':'이미지 컷신 모드');
+  });
+  $('videoFileInput').addEventListener('change',e=>{
+    const file=e.target.files?.[0];e.target.value='';if(!file)return;
+    if(!/^video\//.test(file.type)&&!/\.(mp4|webm|ogv)$/i.test(file.name)){
+      toast('MP4 / WebM / OGV 영상만 연결할 수 있습니다.');return;
+    }
+    if(file.size>75*1024*1024){toast('파일당 75MB 이하 권장 · 압축 후 다시 등록해주세요.');return;}
+    attachImportedVideo($('videoSceneSelect').value,file,true);
+    toast('영상 연결 완료 · 이 브라우저에 저장');
+  });
+  $('videoLinkSave').addEventListener('click',()=>{
+    const key=$('videoSceneSelect').value;
+    const entered=$('videoUrlInput').value;
+    if(!entered.trim()){delete localVideoUrls[key];}
+    else{
+      const safe=safeMediaUrl(entered);
+      if(!safe){toast('URL 형식을 확인해주세요. HTTPS 또는 상대경로만 가능합니다.');return;}
+      localVideoUrls[key]=safe;
+    }
+    try{localStorage.setItem(VIDEO_URL_KEY,JSON.stringify(localVideoUrls));}catch(e){}
+    refreshVideoDialog();toast('영상 경로 저장');
+  });
+  $('videoRemove').addEventListener('click',()=>{
+    const key=$('videoSceneSelect').value;
+    if(importedVideoUrls[key]){URL.revokeObjectURL(importedVideoUrls[key]);delete importedVideoUrls[key];}
+    delete localVideoUrls[key];pendingVideoSaves.delete(key);
+    try{localStorage.setItem(VIDEO_URL_KEY,JSON.stringify(localVideoUrls));}catch(e){}
+    if(videoDb){try{videoDb.transaction(VIDEO_DB_STORE,'readwrite').objectStore(VIDEO_DB_STORE).delete(key);}catch(e){}}
+    refreshVideoDialog();toast('연결 해제 · 기본 컷신으로 복귀');
+  });
+  $('videoTest').addEventListener('click',async()=>{
+    if(s.busy){toast('플레이 연출 종료 후 미리볼 수 있습니다.');return;}
+    const key=$('videoSceneSelect').value;
+    closeVideoDialog(); // The dialog must not block SKIP/PUSH on the video beneath it.
+    showEventArt(key);
+    const success=await playSceneVideo(key,{preview:true,push:false});
+    if(!success){
+      toast('영상 없음/재생 불가 · 이미지 컷신 표시');
+      // Allow the image fallback to be seen before restoring the idle screen.
+      if(!s.busy)await wait(1300);
+    }
+    if(!s.busy){syncIdleEventArt();}
+  });
+  videoSkip.addEventListener('click',stopSceneVideo);
+  videoPush.addEventListener('click',consumeScenePush);
+  initVideoDB();
   // P-WORLD confirms the event CATEGORIES, not the full joint frequency table.
   // These weights are simulator-only staging, never advertised as measured machine frequencies.
   // The draw outcome is decided first; the scene script must never reverse that result.
@@ -105,7 +521,10 @@
     reach_sword:'牙狼剣舞SPリーチ',reach_garosp:'牙狼SPリーチ',
     reach_amamiya:'牙狼SP「鵺」',reach_full:'全回転リーチ',
     charge:'GARO CHARGE',bigwin:'図柄揃い',first_battle:'1st BATTLE',
+    extreme_mode:'極限7500 · 牙狼剣',extreme_shindai:'極限7500 · 心大願',
     battle_success:'極限7500 勝利',battle_fail:'極限7500 敗北',
+    lt_ready_modern:'魔戒CHANCE · モダン',lt_ready_classic:'魔戒CHANCE · クラシック',
+    lt_ready_vfog:'魔戒CHANCE · V.F.O.G.',
     lt_7500:'魔戒CHANCE 7500',lt_1500:'魔戒CHANCE 1500',lt_end:'魔戒CHANCE 終了'
   }[key] || key);
   function buildNormalScript(outcome) {
@@ -533,7 +952,8 @@
         for(const step of script.scenes){
           showEventArt(step.key);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
-          await wait(tempo(step.ms));
+          const played=await playSceneVideo(step.key,{outcome:script.outcome});
+          if(!played)await wait(tempo(step.ms));
         }
       }
       if(script.outcome==='miss' && script.scenes.length){
@@ -561,16 +981,19 @@
     $el.screenMessage.textContent=lab?'TEST 당첨 · 기록 반영':`축하합니다 · ${fmt(amount)}발 당첨`;
     showEventArt(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
     burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate([35,45,75]);
-    render();await wait(tempo(amount===7500?1450:1050));
+    render();
+    const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'));
+    if(!played)await wait(tempo(amount===7500?1450:1050));
     $el.display.classList.remove('is-win','is-ready');
   }
-  async function showConfrontation(isFirst=true){
+  async function showConfrontation(isFirst=true,result=null){
     $el.screenFocus.style.opacity='0';$el.battleOverlay.hidden=false;
     $el.battleOverlay.dataset.kind=isFirst?'first':'battle';$el.battleEyebrow.textContent=isFirst?'1ST ROUND · JUDGEMENT':'EXTREME BATTLE';
     $el.battleTitle.innerHTML=isFirst?'初戦<br>BATTLE':'極限<br>7500';
     $el.battleSub.textContent='勝利の扉が開くか';$el.banner.textContent='運命を賭けた戦い';
     showEventArt(isFirst?'first_battle':battleModeScene());
-    if(isFirst){playSoundEffect('cfog_red');}else audio('battle');await wait(tempo(1100));
+    if(isFirst){playSoundEffect('cfog_red');}else audio('battle');
+    if(!await playSceneVideo(isFirst?'first_battle':battleModeScene(),{push:true,outcome:result}))await wait(tempo(1100));
   }
   async function showBattleResult(success,message,effect=null,artKey=null){
     const ltEnd=artKey==='lt_end';
@@ -582,7 +1005,7 @@
     $el.banner.textContent=ltEnd?'LT 1,500 BONUS · 終了':success?'GOLDEN VICTORY':'CHALLENGE FAILED';
     if(artKey)showEventArt(artKey);
     if(success){flash();burst(70);if(effect)playSoundEffect(effect);else audio('win')}else audio('loss');
-    await wait(tempo(success?1150:900));
+    if(!artKey || !await playSceneVideo(artKey))await wait(tempo(success?1150:900));
   }
   const normalRoll = (force=false) => {
     if(force)return 'symbol';
@@ -626,8 +1049,8 @@
     addPayout(1500,1);record('normal','액정 도안 당첨 · 10R',1500,force,hitSpin);
     playSoundEffect('prewin_gold');
     await showBigWinner(1500,'図柄揃い',force,'bigwin');
-    await showConfrontation(true);
     const firstWin=Math.random()<.5;
+    await showConfrontation(true,firstWin?'win':'loss');
     await showBattleResult(firstWin,firstWin?'극한 7500 배틀 진입':'1,500발 획득 후 통상 복귀',null,'first_battle');
     if(firstWin){
       s.mode='battle';s.battleEntries++;setInfo('7500 배틀 준비 · 다시 회전하세요','極限 7500 BATTLE');
@@ -639,7 +1062,7 @@
   async function battleTurn(force){
     clearShow();s.busy=true;
     const success=force||Math.random()<.5,test=force||s.labChain;
-    await showConfrontation(false);
+    await showConfrontation(false,success?'win':'loss');
     if(success){
       addPayout(7500,5);s.ltEntries++;record('lt','극한 7500 승리 · LT 진입',7500,test);
       await showBattleResult(true,'7,500발 + 魔戒 CHANCE LT','battle_victory','battle_success');
@@ -660,7 +1083,7 @@
     $el.battleSub.textContent='継続率 約76% · 7500 約25%';$el.banner.textContent='LT JUDGEMENT';
     const roll=force?0:Math.random(),test=force||s.labChain;
     showEventArt(ltModeScene());
-    audio('battle');await wait(tempo(1050));
+    audio('battle');if(!await playSceneVideo(ltModeScene()))await wait(tempo(1050));
     if(roll<.25){
       addPayout(7500,5);record('lt','마계 CHANCE · 7,500발 연속',7500,test);
       await showBattleResult(true,'7,500발 · LT 계속',null,'lt_7500');
@@ -691,6 +1114,8 @@
       autoStopReason='';
     }
     clearTimeout(previewTimer);previewTimer=null;
+    if(videoSceneIsPreview)stopSceneVideo();
+    turnClipsSeen=new Set();
     s.busy=true;
     const mode=s.mode;
     try{
@@ -787,7 +1212,7 @@
   document.addEventListener('pointerdown',unlockAudioOnGesture,{passive:true,once:true});
   document.addEventListener('keydown',unlockAudioOnGesture,{once:true});
   $('spinButton').addEventListener('click',()=>executeTurn());
-  $('swordButton').addEventListener('click',()=>{if(s.completed)return;if(s.busy){audio('tap');flash();return;}executeTurn();});
+  $('swordButton').addEventListener('click',()=>{if(s.completed)return;if(consumeScenePush())return;if(s.busy){audio('tap');flash();return;}executeTurn();});
   $('forceWin').addEventListener('click',()=>{if(s.completed)return;if(s.busy){toast('연출이 끝난 뒤 테스트하세요.');return;}toast('TEST · 이번 판정은 강제 성공으로 처리합니다.');executeTurn(true);});
   $('rushDirect').addEventListener('click',()=>{
     if(s.busy||s.completed){toast(s.completed?'컴플리트 종료 상태입니다.':'연출 종료 후 LT 직행할 수 있습니다.');return;}
@@ -833,6 +1258,7 @@
     if(['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName))return;
     e.preventDefault();executeTurn();
   });
+  window.addEventListener('pagehide',()=>{stopSceneVideo();Object.values(importedVideoUrls).forEach(u=>URL.revokeObjectURL(u));});
   window.addEventListener('resize',drawChart);
   document.addEventListener('visibilitychange',()=>{if(document.hidden&&s.auto)toggleAuto(false)});
   // Open browser bookmarks with their stored state but do not resume autoplay.
