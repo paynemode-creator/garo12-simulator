@@ -915,7 +915,7 @@
       audioCtx ||= new Ctx();
       if(audioCtx.state==='suspended') audioCtx.resume();
       const now=audioCtx.currentTime;
-      const notes = type==='complete'?[[392,0,.24],[523,.19,.26],[659,.38,.26],[784,.56,.32],[1047,.89,.55],[1319,1.19,.52]]:type==='win'?[[523,.0,.11],[659,.10,.11],[784,.22,.13],[1047,.39,.30]]:type==='loss'?[[320,0,.10],[220,.13,.19]]:type==='battle'?[[220,0,.12],[330,.13,.14],[440,.29,.20]]:[[610,0,.04],[760,.065,.035]];
+      const notes = type==='saki'?[[440,0,.13],[660,.15,.18]]:type==='atsu'?[[330,0,.1],[440,.1,.1],[880,.2,.3]]:type==='celebrate'?[[523,0,.1],[784,.12,.12],[1047,.25,.32]]:type==='complete'?[[392,0,.24],[523,.19,.26],[659,.38,.26],[784,.56,.32],[1047,.89,.55],[1319,1.19,.52]]:type==='win'?[[523,.0,.11],[659,.10,.11],[784,.22,.13],[1047,.39,.30]]:type==='loss'?[[320,0,.10],[220,.13,.19]]:type==='battle'?[[220,0,.12],[330,.13,.14],[440,.29,.20]]:[[610,0,.04],[760,.065,.035]];
       notes.forEach(([freq,offset,dur],idx)=>{
         const osc=audioCtx.createOscillator();const gain=audioCtx.createGain();
         osc.type=type==='loss'?'sawtooth':type==='win'?'triangle':'sine';osc.frequency.setValueAtTime(freq,now+offset);
@@ -1044,6 +1044,7 @@
     s.bestChain=Math.max(s.bestChain,s.currentChain);
   }
   function finishChain(){
+    if(s.chainBalls>0&&!batchActive)s.lastRush={balls:s.chainBalls,chain:s.currentChain,time:Date.now(),test:s.labChain};
     s.currentChain=0;s.chainBalls=0;s.labChain=false;s.mode='normal';
   }
   function setInfo(msg,tag){$el.screenMessage.textContent=msg;$el.banner.textContent=tag||msg;}
@@ -1139,13 +1140,12 @@
     try{
       if(!script.scenes.length){
         // Normal variation: most losing spins have no large hit-like theatrical scene.
-        await wait(tempo(1500));
+        await normalBackground();
       }else{
         $el.screenFocus.style.opacity='0';
         for(const step of script.scenes){
           showEventArt(step.key);
-          if(step.customCue&&step.phase.includes('剣ブル'))vibrate(HAPTICS.strong);
-          else if(step.key==='preview_hold'&&step.customCue)vibrate(HAPTICS.notice);
+          if(step.customCue)playCustomCue(step.phase);
           else if(['reach_garosp','reach_sword','reach_amamiya','reach_full'].includes(step.key))vibrate(HAPTICS.strong);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
           const played=step.customCue?false:await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
@@ -1180,7 +1180,8 @@
     burst(amount===7500?85:55);flash();if(amount===7500)playSoundEffect('god7500');else audio('win');vibrate(amount===7500?HAPTICS.extreme:amount===300?HAPTICS.charge:HAPTICS.win);
     render();
     const played=await playSceneVideo(artKey || (amount===300?'charge':amount===7500?'extreme_mode':'bigwin'),{outcome:artKey==='lt_end'?'loss':'win'});
-    if(!played)await wait(tempo(amount===7500?6500:amount===300?4000:6000));
+    if(!played)await wait(tempo(amount===7500?3000:amount===300?1400:2600));
+    await showRoundDisplay(amount);
     $el.display.classList.remove('is-win','is-ready');
   }
   async function showConfrontation(isFirst=true,result=null){
@@ -1323,7 +1324,7 @@
     if(videoSceneIsPreview)stopSceneVideo();
     turnClipsSeen=new Set();
     s.busy=true;
-    const mode=s.mode;
+    const mode=s.mode,lastTurnStarted=Date.now();
     try{
       transactionBase=JSON.parse(JSON.stringify(s));transactionBase.pendingTurn=null;
       turnPlan=s.pendingTurn||planTurn(mode,force);force=turnPlan.force;s.pendingTurn=turnPlan;recovering=source==='recovery';
@@ -1339,6 +1340,7 @@
       if(s.autoHold&&s.mode==='normal'&&!s.completed)fillHolds();
       const saved=storage();if(saved)flushArchive();else toast('저장 실패 · 기록을 CSV로 보관하세요.');
       if(recovering&&saved)toast('중단된 판정 복원 완료');
+      if(s.lastRush&&s.lastRush.time>=lastTurnStarted&&!recovering&&!s.completed)showRushSummary(true);
     }catch(e){
       console.error('GARO simulation error',e);clearInterval(interval);interval=null;
       if(transactionBase){const p=turnPlan;Object.assign(s,transactionBase);s.pendingTurn=p;transactionBase=null;turnPlan=null;}
@@ -1351,6 +1353,55 @@
     }
   }
 
+  function installCounter(row){
+    const panel=document.createElement('section');panel.id='v27Counter';
+    panel.style.cssText='margin:8px 0;padding:10px;border:1px solid #846b3d;border-radius:10px;background:#111218;color:#f4e4b7;font-variant-numeric:tabular-nums';
+    panel.innerHTML='<small style="letter-spacing:2px">GARO XII · DATA COUNTER</small><div id="v27CounterGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px"></div>';
+    row.insertAdjacentElement('afterend',panel);updateCounter();
+  }
+  function updateCounter(){
+    const grid=$('v27CounterGrid');if(!grid)return;
+    const initial=Object.values(s.detail).filter(d=>d&&typeof d==='object').reduce((n,d)=>n+(d.symbol||0)+(d.charge||0),0);
+    const cells=[['現在スタート',s.currentDry],['大当り',s.totalHits],['初当り (v2.6~)',initial],['総回転',s.totalSpins],['最大連チャン',s.bestChain],['最大連続出玉 (v2.7~)',s.maxChainBalls]];
+    grid.replaceChildren();
+    for(const [label,val] of cells){const cell=document.createElement('div');cell.style.cssText='padding:6px;background:#08090e;border-radius:5px;min-width:0';const name=document.createElement('small');name.style.cssText='display:block;font-size:10px;color:#d0b777';name.textContent=label;const number=document.createElement('b');number.style.cssText='font-size:clamp(15px,4vw,24px);color:#f8e4b1';number.textContent=fmt(val);cell.append(name,number);grid.append(cell);}
+  }
+  async function showRoundDisplay(amount){
+    if(recovering||s.speed==='fast')return;
+    const rounds=amount===300?2:amount===7500?50:10;
+    const panel=document.createElement('div');panel.style.cssText='position:absolute;z-index:45;bottom:7%;left:7%;right:7%;padding:10px;border:1px solid #e8c06e;border-radius:8px;background:#100c06e8;color:#ffe3a0;text-align:center;pointer-events:none';
+    const title=document.createElement('b'),value=document.createElement('div'),bar=document.createElement('progress');
+    bar.max=rounds;bar.value=0;bar.style.cssText='width:90%;accent-color:#e8b74b';value.style.cssText='font-size:clamp(18px,5vw,32px);font-weight:bold';
+    panel.append(title,value,bar);$el.display.append(panel);
+    try{
+      for(let i=1;i<=rounds;i++){title.textContent=amount===7500?'BONUS '+Math.ceil(i/10)+'/5 · ROUND '+((i-1)%10+1)+'/10':'ROUND '+i+'/'+rounds;value.textContent=fmt(amount*i/rounds)+' / '+fmt(amount)+' BALLS';bar.value=i;await wait(tempo(amount===7500?100:220));}
+    }finally{panel.remove();}
+  }
+  function showRushSummary(auto=false){
+    auto=auto===true;
+    const r=s.lastRush;if(!r){if(!auto)toast('v2.7 이후 종료 기록이 없습니다.');return;}
+    if(auto){setInfo('연속 '+fmt(r.chain)+'회 · '+fmt(r.balls)+'발','RUSH RESULT');return;}
+    let d=$('v27Rush');if(!d){d=document.createElement('dialog');d.id='v27Rush';d.className='v26-dialog';document.body.append(d);}
+    d.replaceChildren();const h=document.createElement('h2');h.textContent='魔戒 CHANCE · RESULT';const p=document.createElement('p');p.textContent='연속 '+fmt(r.chain)+'회 · 총 '+fmt(r.balls)+'발'+(r.test?' · TEST':'');
+    const n=document.createElement('small');n.textContent='v2.7 기록 기준 · 초기 도안 당첨 포함';
+    const b=document.createElement('button');b.type='button';b.textContent='확인';b.onclick=()=>{d.close?.();d.removeAttribute('open');};
+    d.append(h,p,n,b);if(d.showModal){if(!d.open)d.showModal();}else d.setAttribute('open','');
+  }
+  function playCustomCue(phase){
+    if(phase.includes('剣ブル')){vibrate([250,90,350]);playSoundEffect('cfog_red');}
+    else if(phase.includes('先祝')){vibrate([120,60,120,60,300]);audio('celebrate');}
+    else if(phase.includes('アツ牙狼')){vibrate([180,70,220]);audio('atsu');}
+    else if(phase.includes('先牙狼')){vibrate([90,80,130]);audio('saki');}
+    else if(phase.includes('サンセイフラッシュ')){vibrate([100,100,300]);audio('celebrate');}
+    else{vibrate(HAPTICS.notice);playSoundEffect('cfog_red');}
+  }
+  async function normalBackground(){
+    const display=$el.display;
+    if(!recovering&&s.speed!=='fast'){
+      const a=display.animate?.([{filter:'brightness(.95)'},{filter:'brightness(1.07)'},{filter:'brightness(1)'}],{duration:tempo(1500),easing:'ease-in-out'});
+      try{await wait(tempo(1500));}finally{a?.cancel();}
+    }else await wait(tempo(1500));
+  }
   function planTurn(mode,force){
     const p={mode,force:!!force};
     if(mode==='normal'){
@@ -1397,6 +1448,7 @@
     $('v26AddHold').disabled=s.completed||s.busy||!!s.pendingTurn||s.mode!=='normal'||s.holds.length>=4;
     $('probSelect').disabled=s.holds.length>0||s.busy||!!s.pendingTurn||s.mode!=='normal';
     $el.spinRate.disabled=s.busy||!!s.pendingTurn;
+    updateCounter();
   }
   function customScript(script,h){
     const c=h.custom||s.custom,cues=h.cues||[];
@@ -1449,7 +1501,7 @@
       heading.textContent='상세 통계 · v2.6 이후';body.replaceChildren();const pre=document.createElement('pre');
       const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'—';
       pre.textContent=Object.entries({live:'일반 플레이',batch:'1,000회 실험',test:'강제·배수 테스트'}).map(([k,t])=>{const d=s.detail[k];return t+'\n회전 '+d.normal+' / 도안 '+d.symbol+' / CHARGE '+d.charge+'\n도안 확률 '+(d.symbol?'1/'+(d.normal/d.symbol).toFixed(1):'—')+'\n1차 '+d.firstWin+'/'+d.firstTry+' ('+pct(d.firstWin,d.firstTry)+') / 극한 '+d.extWin+'/'+d.extTry+' ('+pct(d.extWin,d.extTry)+')\nLT 지속 '+pct(d.ltKeep,d.ltTry)+' / 7500 '+pct(d.lt7500,d.ltTry)+'\n수지 '+Math.round(d.paid-d.spent)+'발\n리치 '+Object.entries(d.reach).map(([k,x])=>labelScene(k)+' '+x.hit+'/'+x.shown).join(', ')+'\n예고 '+Object.entries(d.cue).map(([k,x])=>k+' '+x.hit+'/'+x.shown).join(', ')+'\n당첨 G '+Object.entries(d.bins).map(([k,v])=>k+': '+v).join(', ');}).join('\n\n');body.append(pre);
-      body.append(btn('CSV 저장',exportStats));open();
+      body.append(btn('CSV 저장',exportStats),btn('전체 이력 CSV',exportArchive));open();
     }
     function exportStats(){
       const rows=[['group','metric','value','denominator']];
@@ -1463,7 +1515,11 @@
       try{if(document.documentElement.requestFullscreen){await document.documentElement.requestFullscreen();return;}}catch(e){}
       document.body.classList.toggle('zoom-mode');root.scrollIntoView({block:'start'});setTimeout(drawChart,120);
     }));
-    root.prepend(row);renderHolds();
+    const autoLabel=document.createElement('label');autoLabel.style.cssText='display:flex;align-items:center;gap:5px';
+    const autoCheck=document.createElement('input');autoCheck.type='checkbox';autoCheck.checked=s.autoHold;autoLabel.append(autoCheck,'보류 자동 충전');
+    autoCheck.addEventListener('change',()=>{s.autoHold=autoCheck.checked;if(s.autoHold&&!s.busy&&!s.pendingTurn)fillHolds();storage();renderHolds();});
+    row.append(autoLabel,btn('RUSH 결과',showRushSummary),btn('전체 기록 CSV',exportArchive));
+    root.prepend(row);installCounter(row);renderHolds();
   }
 
   function simulateBatch(){
