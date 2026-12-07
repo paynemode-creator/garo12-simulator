@@ -1,0 +1,19 @@
+{
+  "id": "./",
+  "name": "GARO XII SIM — Fan Simulator",
+  "short_name": "GARO XII SIM",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101015",
+  "theme_color": "#101015",
+  "icons": [
+    {
+      "src": "pwa-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

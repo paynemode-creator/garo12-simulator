@@ -102,7 +102,7 @@
 
   const pick = arr => arr[randInt(0,arr.length-1)];
   const posterFile = key => window.GARO_EVENT_POSTERS?.[key] || null;
-  const EVENT_KEYS = ['preview_hold','preview_knight','reach_story','reach_flash','reach_2d','reach_song','reach_drive','reach_sword','reach_garosp','reach_amamiya','reach_full','charge','bigwin','first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end'];
+  const EVENT_KEYS = ['normal_background','preview_hold','preview_knight','reach_story','reach_flash','reach_2d','reach_song','reach_drive','reach_sword','reach_garosp','reach_amamiya','reach_full','charge','bigwin','first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end'];
 
   // v2.1: independent media sequencer. Media NEVER decides a win or changes a payout.
   // Assets belong to their uploader; no footage from other simulators is embedded.
@@ -148,8 +148,8 @@
     reach_garosp:[{id:'Udwb4NLR7LM',start:82,end:148,title:'牙狼SP 心滅ガイ · ニコナナ',hitOnly:true}],
     reach_amamiya:[{id:'Udwb4NLR7LM',start:148,end:232,title:'雨宮SP 鵺 · ニコナナ',hitOnly:true}]
   });
-  const RESULT_VIDEO_KEYS=new Set([...REACH_KEYS,'first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end']);
-  const resultKinds=key=>REACH_KEYS.has(key)?(key==='reach_full'?['symbol']:['symbol','miss','intro']):key.startsWith('lt_ready_')?['lt7500','lt1500','ltend','intro']:['win','loss','intro'];
+  const RESULT_VIDEO_KEYS=new Set(['normal_background','charge',...REACH_KEYS,'first_battle','extreme_mode','extreme_shindai','battle_success','battle_fail','lt_ready_modern','lt_ready_classic','lt_ready_vfog','lt_7500','lt_1500','lt_end']);
+  const resultKinds=key=>key==='normal_background'?['intro']:key==='charge'?['win']:REACH_KEYS.has(key)?(key==='reach_full'?['symbol']:['symbol','miss','intro']):key.startsWith('lt_ready_')?['lt7500','lt1500','ltend','intro']:['win','loss','intro'];
   const REACH_CLIP_KEY='garo12-reach-clips-v25';
   const reachClips={};
   function parseReachClip(line){
@@ -226,6 +226,7 @@
     stopSceneVideo();
     videoNowKey=key;videoSceneIsPreview=preview;
     videoLayer.hidden=false; videoElement.hidden=true;
+    videoLayer.style.opacity='0';videoLayer.style.transition='opacity 180ms ease';
     youtubeHost.hidden=false;youtubeSource.hidden=false;
     youtubeMuteButton.hidden=!s.sound;
     youtubeSource.href=`https://www.youtube.com/watch?v=${meta.id}&t=${meta.start}s`;
@@ -292,7 +293,7 @@
               onStateChange:e=>{
                 if(done)return;
                 if(e.data===1){
-                  hasPlayed=true;clearTimeout(startTimeout);
+                  hasPlayed=true;clearTimeout(startTimeout);videoLayer.style.opacity='1';
                   try{youtubeMuteButton.textContent=player.isMuted()?'🔊 소리 켜기':'🔇 음소거';}catch(e){}
                   if(push&&!pushFired&&!pushMonitor)pushMonitor=setInterval(()=>{
                     if(done||pushFired||!player||typeof player.getCurrentTime!=='function')return;
@@ -410,7 +411,8 @@
     if(official)return playOfficialYouTube(key,official,{push,preview});
     stopSceneVideo();
     videoNowKey=key;videoSceneIsPreview=preview;
-    videoLayer.hidden=false;
+    videoLayer.hidden=false;videoLayer.style.opacity='0';videoLayer.style.transition='opacity 180ms ease';
+    videoElement.onplaying=()=>{videoLayer.style.opacity='1';};
     videoStatus.textContent='VIDEO · '+(labelScene(key)||key);
     videoPush.hidden=true;videoProg.style.width='0%';
     videoElement.muted=!s.sound;
@@ -426,7 +428,7 @@
         finished=true;
         clearInterval(timeout);cancelAnimationFrame(raf);
         endPushGate();
-        videoElement.onended=null;videoElement.onerror=null;
+        videoElement.onended=null;videoElement.onerror=null;videoElement.onplaying=null;
         videoElement.onloadedmetadata=null;
         videoElement.pause();videoElement.removeAttribute('src');videoElement.load();
         videoLayer.hidden=true;videoNowKey='';videoSceneIsPreview=false;
@@ -517,6 +519,7 @@
     for(const [title,id] of [['C.F.O.G. 선읽기 · 산세이 공식','k4ZiBwPo4iA'],['심대원 고지 · 산세이 공식','WC3ywhOvHuM'],['검무 SP 포함 미션 영상 · 산세이 공식','GfXlGjCh01I']]){
       const a=document.createElement('a');a.href='https://www.youtube.com/watch?v='+id;a.textContent=title;a.target='_blank';a.rel='noopener noreferrer';a.style.display='block';sources.append(a);
     }
+    const chargeSource=document.createElement('a');chargeSource.href='https://www.pachibee.jp/machines/about/125070002';chargeSource.textContent='GARO CHARGE 2R 공식 기종 자료 · 영상 구간 미확인';chargeSource.target='_blank';chargeSource.rel='noopener noreferrer';sources.append(chargeSource);
     const ltSource=document.createElement('a');ltSource.href='https://www.pachibee.jp/machines/movie/125070002';ltSource.textContent='파치비 실기 영상 목록';ltSource.target='_blank';ltSource.rel='noopener noreferrer';sources.append(ltSource);panel.append(sources);
     $('videoUrlInput').parentElement.insertAdjacentElement('afterend',panel);load();
   }
@@ -644,7 +647,7 @@
   let previewTimer=null;
   let lastNormalScript=null;
   const labelScene = key => ({
-    preview_hold:'保留変化予告',preview_knight:'騎士と剣の間背景',
+    normal_background:'通常背景',preview_hold:'保留変化予告',preview_knight:'騎士と剣の間背景',
     reach_story:'牙狼連続予告',reach_flash:'牙狼フラッシュ予告',
     reach_2d:'2Dリーチ',reach_song:'楽曲SPリーチ',reach_drive:'駆動SPリーチ',
     reach_sword:'牙狼剣舞SPリーチ',reach_garosp:'牙狼SPリーチ',
@@ -1148,7 +1151,7 @@
           if(step.customCue)playCustomCue(step.phase);
           else if(['reach_garosp','reach_sword','reach_amamiya','reach_full'].includes(step.key))vibrate(HAPTICS.strong);
           markPresentation(step.phase,labelScene(step.key)+' · '+(script.outcome==='charge'?'GARO CHARGE': '연출 진행 중'));
-          const played=step.customCue?false:await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
+          const played=step.customCue||step.key==='charge'?false:await playSceneVideo(step.key,{outcome:script.revival||step.phase==='リーチ発展'?'intro':script.outcome});
           if(!played)await motionFallback(step.key,step.ms);
         }
       }
@@ -1353,6 +1356,15 @@
     }
   }
 
+  function installPWA(){
+    if(!document.querySelector('link[rel="manifest"]')){const l=document.createElement('link');l.rel='manifest';l.href='./manifest.webmanifest';document.head.append(l);}
+    if(!document.querySelector('link[rel="apple-touch-icon"]')){const l=document.createElement('link');l.rel='apple-touch-icon';l.href='./pwa-icon.svg';document.head.append(l);}
+    if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(()=>{});
+    const row=$('v26Hold')?.parentElement;if(!row)return;
+    const b=document.createElement('button');b.type='button';b.textContent='홈 화면 설치';row.append(b);
+    let promptEvent=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptEvent=e;});
+    b.addEventListener('click',async()=>{if(promptEvent){try{await promptEvent.prompt();await promptEvent.userChoice;}catch(e){}promptEvent=null;}else toast('브라우저 메뉴 → 홈 화면에 추가 또는 앱 설치');});
+  }
   function installCounter(row){
     const panel=document.createElement('section');panel.id='v27Counter';
     panel.style.cssText='margin:8px 0;padding:10px;border:1px solid #846b3d;border-radius:10px;background:#111218;color:#f4e4b7;font-variant-numeric:tabular-nums';
@@ -1396,6 +1408,7 @@
     else{vibrate(HAPTICS.notice);playSoundEffect('cfog_red');}
   }
   async function normalBackground(){
+    if(await playSceneVideo('normal_background',{outcome:'intro'}))return;
     const display=$el.display;
     if(!recovering&&s.speed!=='fast'){
       const a=display.animate?.([{filter:'brightness(.95)'},{filter:'brightness(1.07)'},{filter:'brightness(1)'}],{duration:tempo(1500),easing:'ease-in-out'});
@@ -1478,6 +1491,7 @@
     try{await wait(tempo(ms));}finally{anim?.cancel();}
   }
   function installV26(){
+    for(const id of ['videoSceneSelect','previewSceneSelect']){const select=$(id);if(select&&!Array.from(select.options).some(o=>o.value==='normal_background')){const o=document.createElement('option');o.value='normal_background';o.textContent='通常背景 · 통상 배경';select.prepend(o);}}
     const root=document.querySelector('.machine-column')||$el.display.parentElement;
     const style=document.createElement('style');
     style.textContent='.v26-controls{padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#111118;border:1px solid #8e743e;border-radius:10px;margin:8px 0;color:#f2deb0}.v26-controls button,.v26-dialog button,.v26-dialog select{padding:8px;background:#26222a;color:#f5dfb1;border:1px solid #8e743e;border-radius:6px}.v26-dialog{max-width:min(94vw,560px);max-height:88dvh;overflow:auto;background:#15151e;color:#f4e6c7;border:1px solid #bca46b;border-radius:12px;padding:16px}.v26-dialog label{display:grid;gap:4px;margin:9px 0}.v26-dialog pre{white-space:pre-wrap;font-size:12px}';
@@ -1527,13 +1541,13 @@
     if(s.busy||s.pendingTurn||s.mode!=='normal'){toast('통상 상태에서만 1,000회 실험할 수 있습니다.');return;}
     autoStoppedByHit=false;autoStopReason='';
     if(s.auto)toggleAuto(false);
-    if(s.holds.length){toast('보류를 먼저 소진한 후 통계 실험을 시작하세요.');return;}
+    if(s.holds.length){toast('자동 충전을 끄고 보류를 먼저 소진한 후 통계 실험을 시작하세요.');return;}
     s.busy=true;const before=s.payout;const batch=statGroup(Number(s.multiplier)!==1,true);batchActive=true;
     let processed=0;
     for(let i=1;i<=1000;i++){
       processed=i;
       s.totalSpins++;s.currentDry++;s.spent+=250/s.rate;updateMinNet();
-      const roll=normalRoll(false);countSpin(batch,roll);
+      const roll=normalRoll(false);countSpin(batch,roll);const beforeSpinPayout=s.payout;
       if(roll==='charge'){
         const hitSpin=s.currentDry;s.currentDry=0;s.payout+=300;s.chargeHits++;s.totalHits++;s.lastPayout=300;
         record('charge','GARO CHARGE · 2R',300,false,hitSpin);
@@ -1556,6 +1570,7 @@
         }
         finishChain();
       }
+      queueArchive({type:'batch_turn',title:'batch',mode:'normal',outcome:roll,balls:s.payout-beforeSpinPayout,spin:s.totalSpins,time:Date.now(),test:Number(s.multiplier)!==1,net:Math.round(s.payout-s.spent)});
       if(i%8===0)addPoint(true);
       if(hasReachedComplete())break;
     }
@@ -1666,6 +1681,7 @@
   }
   installVibrationControls();
   installV26();
+  installPWA();
   initArchive();
   render();
   window.addEventListener('online',()=>{youtubeRetryAt=0;ensureYouTubeAPI();flushArchive();});
