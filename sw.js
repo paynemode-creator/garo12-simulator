@@ -1,6 +1,6 @@
-const CACHE='garo12-shell-v27-1';
+const CACHE='garo12-shell-v27-2';
 const scope=self.registration.scope;
-const core=['./','./index.html','./app.js','./styles.css','./manifest.webmanifest','./pwa-icon.svg'];
+const core=['./','./index.html','./app.js','./styles.css','./manifest.webmanifest','./pwa-icon.svg','./pwa-icon-192.png','./pwa-icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(core.map(p=>new URL(p,scope).href));})()));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('garo12-shell-')&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',e=>{const r=e.request,u=new URL(r.url);if(r.method!=='GET'||u.origin!==self.location.origin||!u.href.startsWith(scope))return;

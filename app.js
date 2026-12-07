@@ -395,13 +395,13 @@
   // If a clip exists, play it all the way through unless the user chooses SKIP.
   // If loading fails or the browser rejects playback, use the image scene instead.
   async function playSceneVideo(key,{push=false,preview=false,outcome=null}={}){
-    if(recovering||!s.videoEnabled||s.speed==='fast')return false;
+    if(recovering||!s.videoEnabled||s.speed==='fast'||navigator.onLine===false)return false;
     // Untagged external SP clips may show a contradictory result. They remain
     // available in preview, but live SP playback uses outcome-tagged clips.
     const liveReach=RESULT_VIDEO_KEYS.has(key)&&!preview;
     const canUseOfficial=liveReach||(!importedVideoUrls[key]&&!localVideoUrls[key]&&!window.GARO_VIDEO_MAP?.[key]);
     const official=canUseOfficial?officialScene(key,outcome):null;
-    const src=official?'':liveReach?'':sceneVideoSource(key);
+    const src=official?'':liveReach&&key!=='charge'&&key!=='normal_background'?'':sceneVideoSource(key);
     if(!official&&!src)return false;
     // A win may show the same result card twice (judgement -> payout), but the
     // same clip should play only once within one draw. Next draws start fresh.
@@ -776,7 +776,7 @@
       const u=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='garo12-history-v27.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);
     };
     const merge=rows=>{const all=new Map([...rows,...s.archiveQueue,...s.history].map(x=>[x.id||JSON.stringify(x),x]));download([...all.values()].sort((a,b)=>a.time-b.time));};
-    if(!archiveDb){merge([]);return;}
+    if(!archiveDb){toast('장기 저장소 연결 전 · 현재 보관된 기록만 내보냅니다.');merge([]);return;}
     try{const q=archiveDb.transaction('events','readonly').objectStore('events').getAll();q.onsuccess=()=>merge(q.result);q.onerror=()=>merge([]);}catch(e){merge([]);}
   }
   function toast(message){
@@ -1047,7 +1047,7 @@
     s.bestChain=Math.max(s.bestChain,s.currentChain);
   }
   function finishChain(){
-    if(s.chainBalls>0&&!batchActive)s.lastRush={balls:s.chainBalls,chain:s.currentChain,time:Date.now(),test:s.labChain};
+    if(s.chainBalls>0&&!batchActive&&s.mode!=='normal')s.lastRush={balls:s.chainBalls,chain:s.currentChain,time:Date.now(),test:s.labChain};
     s.currentChain=0;s.chainBalls=0;s.labChain=false;s.mode='normal';
   }
   function setInfo(msg,tag){$el.screenMessage.textContent=msg;$el.banner.textContent=tag||msg;}
@@ -1358,7 +1358,7 @@
 
   function installPWA(){
     if(!document.querySelector('link[rel="manifest"]')){const l=document.createElement('link');l.rel='manifest';l.href='./manifest.webmanifest';document.head.append(l);}
-    if(!document.querySelector('link[rel="apple-touch-icon"]')){const l=document.createElement('link');l.rel='apple-touch-icon';l.href='./pwa-icon.svg';document.head.append(l);}
+    if(!document.querySelector('link[rel="apple-touch-icon"]')){const l=document.createElement('link');l.rel='apple-touch-icon';l.href='./pwa-icon-192.png';document.head.append(l);}
     if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(()=>{});
     const row=$('v26Hold')?.parentElement;if(!row)return;
     const b=document.createElement('button');b.type='button';b.textContent='홈 화면 설치';row.append(b);
@@ -1597,9 +1597,9 @@
   }
   function reset(){
     if(s.busy||s.pendingTurn){toast('연출 및 복구 종료 후 초기화할 수 있습니다.');return;}
-    if(!confirm('모든 회전 기록·출구슬·수지 그래프를 초기화할까요?'))return;
+    if(!confirm('현재 회전 기록·출구슬·수지 그래프를 초기화할까요? 장기 보관 이력은 유지됩니다.'))return;
     const settings={speed:s.speed,rate:s.rate,multiplier:s.multiplier,sound:s.sound,volume:s.volume,vibration:s.vibration,custom:{...s.custom},videoEnabled:s.videoEnabled,officialVideosEnabled:s.officialVideosEnabled,extremeNotify:s.extremeNotify,ltPresentation:s.ltPresentation,detail:blankStats(),autoHold:s.autoHold,archiveQueue:s.archiveQueue};
-    Object.assign(s,fresh(),settings);clearTimeout(autoTimer);autoTimer=null;
+    Object.assign(s,fresh(),settings);if(s.autoHold)fillHolds();clearTimeout(autoTimer);autoTimer=null;
     autoStoppedByHit=false;autoStopReason='';clearShow();randomReels();
     $el.focusKicker.textContent='THE GOLDEN KNIGHT';$el.focusSub.textContent='黄金の運命を切り拓け';
     setInfo('중앙 버튼 또는 SPACE로 시작','READY TO SPIN');
